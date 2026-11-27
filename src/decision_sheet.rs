@@ -885,10 +885,15 @@ code { font: 12px ui-monospace, "SF Mono", Menlo, monospace; border: 1px solid {
 .shot img { display: block; width: 100%; max-height: 280px; object-fit: contain; background: {bg2}; border: 1px solid {b3}; border-radius: 8px; cursor: zoom-in; }
 .shot img:hover { border-color: {b2}; }
 .img-note { display: block; color: {t3}; font-size: 12px; margin-top: 4px; }
-.lightbox { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; background: rgba(0, 0, 0, .82); cursor: zoom-out; }
+.lightbox { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: stretch; gap: 10px; padding: 16px 24px; background: rgba(0, 0, 0, .86); }
 .lightbox[hidden] { display: none; }
-.lightbox img { max-width: 100%; max-height: calc(100vh - 80px); object-fit: contain; border-radius: 8px; }
-.lightbox span { color: #fff; font-size: 13px; font-weight: 500; }
+.lb-pane { flex: 1; min-height: 0; display: flex; overflow: auto; overscroll-behavior: contain; cursor: zoom-out; }
+.lb-pane img { flex: none; margin: auto; display: block; border-radius: 8px; cursor: zoom-in; }
+.lb-pane img.zoomed { cursor: zoom-out; border-radius: 0; }
+.lb-foot { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; color: #fff; font-size: 13px; }
+.lb-foot .lb-cap { font-weight: 500; }
+.lb-foot .lb-help { opacity: .7; font-size: 12px; }
+.lb-foot button { font: inherit; font-size: 12px; color: #fff; background: rgba(255, 255, 255, .14); border: 1px solid rgba(255, 255, 255, .35); border-radius: 6px; padding: 3px 10px; cursor: pointer; }
 textarea { width: 100%; font: inherit; font-size: 13px; color: {t1}; background: {bg}; border: 1px solid {b3}; border-radius: 8px; padding: 7px 10px; min-height: 34px; resize: vertical; }
 textarea:focus { border-color: {accent}; outline: none; }
 .end { display: grid; gap: 10px; padding: 8px 0 40px; }
@@ -907,7 +912,7 @@ textarea:focus { border-color: {accent}; outline: none; }
 <textarea autocomplete="off" autocorrect="off" autocapitalize="off" id="general" rows="3" placeholder="A default to challenge, a missing decision, an instruction for what comes next">@@NOTE@@</textarea>
 <div class="row"><button class="primary" id="done" type="button">Done</button><span class="hint" id="hint">Saved as you go</span></div>
 </section></div>
-<div class="lightbox" id="lightbox" hidden><img id="lbImg" alt=""><span id="lbCap"></span></div>
+<div class="lightbox" id="lightbox" hidden><div class="lb-pane" id="lbPane"><img id="lbImg" alt=""></div><div class="lb-foot"><span class="lb-cap" id="lbCap"></span><span id="lbPct"></span><span class="lb-help">Pinch or double-click to zoom, two fingers to move</span><button id="lbFit" type="button">Fit</button><button id="lbClose" type="button">Close</button></div></div>
 <script>
 const $ = id => document.getElementById(id);
 const cards = [...document.querySelectorAll('.card')];
@@ -960,11 +965,60 @@ document.addEventListener('click', e => {
   const img = e.target.closest && e.target.closest('.shot img');
   if (!img) return;
   e.preventDefault();
-  $('lbImg').src = img.src; $('lbCap').textContent = img.alt; $('lightbox').hidden = false;
+  $('lbCap').textContent = img.alt; $('lightbox').hidden = false;
+  lbScale = 0; $('lbImg').onload = () => zoomTo(fitScale()); $('lbImg').src = img.src;
 });
+// The enlarged image zooms: a mockup shown at the size of the window is unreadable (Robin 27/11).
+// lbScale is CSS pixels per image pixel; the fit scale never enlarges a small image.
+let lbScale = 0, lbPinch = 0;
+function fitScale() {
+  const p = $('lbPane'), i = $('lbImg');
+  if (!i.naturalWidth) return 1;
+  return Math.min(1, p.clientWidth / i.naturalWidth, p.clientHeight / i.naturalHeight);
+}
+function zoomTo(scale, x, y) {
+  const p = $('lbPane'), i = $('lbImg');
+  if (!i.naturalWidth) return;
+  const fit = fitScale();
+  const next = Math.max(fit, Math.min(Math.max(4, fit * 8), scale));
+  const a = i.getBoundingClientRect();
+  if (x === undefined) { const r = p.getBoundingClientRect(); x = r.left + r.width / 2; y = r.top + r.height / 2; }
+  const fx = a.width ? Math.max(0, Math.min(1, (x - a.left) / a.width)) : .5;
+  const fy = a.height ? Math.max(0, Math.min(1, (y - a.top) / a.height)) : .5;
+  lbScale = next;
+  i.style.width = (i.naturalWidth * next) + 'px';
+  i.style.height = (i.naturalHeight * next) + 'px';
+  i.classList.toggle('zoomed', next > fit * 1.01);
+  const b = i.getBoundingClientRect();
+  p.scrollLeft += b.left + fx * b.width - x;
+  p.scrollTop += b.top + fy * b.height - y;
+  $('lbPct').textContent = Math.round(next * 100) + ' %';
+  $('lbFit').hidden = next <= fit * 1.01;
+}
 function shut() { $('lightbox').hidden = true; $('lbImg').removeAttribute('src'); }
-$('lightbox').onclick = shut;
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('lightbox').hidden) shut(); });
+$('lbClose').onclick = shut;
+$('lbFit').onclick = () => zoomTo(fitScale());
+$('lbPane').onclick = e => { if (e.target === $('lbPane')) shut(); };
+$('lbImg').ondblclick = e => {
+  const fit = fitScale();
+  zoomTo(lbScale > fit * 1.01 ? fit : (fit < 1 ? 1 : 2), e.clientX, e.clientY);
+};
+// A trackpad pinch reaches the page as a wheel event with ctrlKey, or as gesture events in WebKit.
+$('lightbox').addEventListener('wheel', e => {
+  if (e.ctrlKey || e.metaKey) { e.preventDefault(); if (!lbPinch) zoomTo(lbScale * Math.exp(-e.deltaY * .01), e.clientX, e.clientY); }
+  else if (lbScale <= fitScale() * 1.01) e.preventDefault();
+}, { passive: false });
+$('lightbox').addEventListener('gesturestart', e => { e.preventDefault(); lbPinch = lbScale; });
+$('lightbox').addEventListener('gesturechange', e => { e.preventDefault(); if (lbPinch) zoomTo(lbPinch * e.scale, e.clientX, e.clientY); });
+$('lightbox').addEventListener('gestureend', e => { e.preventDefault(); lbPinch = 0; });
+window.addEventListener('resize', () => { if (!$('lightbox').hidden) zoomTo(lbScale); });
+document.addEventListener('keydown', e => {
+  if ($('lightbox').hidden) return;
+  if (e.key === 'Escape') shut();
+  else if (e.key === '+' || e.key === '=') zoomTo(lbScale * 1.25);
+  else if (e.key === '-') zoomTo(lbScale / 1.25);
+  else if (e.key === '0') zoomTo(fitScale());
+});
 progress();
 </script></body></html>"#;
 
@@ -1243,6 +1297,7 @@ mod tests {
         assert!(html.contains("1 more image left out: an option shows 2 at most"));
         assert_eq!(html.matches("<script>").count(), 1);
         assert!(html.contains("id=\"lightbox\""));
+        assert!(html.contains("gesturechange") && html.contains("e.ctrlKey") && html.contains("ondblclick"), "the enlarged image zooms by pinch and double-click");
     }
 
     #[test]
