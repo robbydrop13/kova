@@ -21,6 +21,7 @@ pub(super) mod ask_actions;
 pub mod ds_tokens;
 mod sidebar_model;
 mod sidebar_ui;
+pub(super) mod sidebar_harness;
 pub(super) mod sidebar_sched;
 mod sidebar_view;
 pub(crate) mod side_panel;
@@ -562,6 +563,15 @@ define_class!(
             // Ctrl+V as Claude Code takes it); text pastes as usual.
             let paste_key = matches!(combo.key, crate::keybindings::Key::Char('v')) && !combo.option && !combo.shift && (combo.cmd != combo.ctrl);
             if in_chat && paste_key && self.chat_paste_image() {
+                return objc2::runtime::Bool::YES;
+            }
+            // Cmd+S in the panel's harness editor saves the file it shows.
+            let save_key = matches!(combo.key, crate::keybindings::Key::Char('s'))
+                && combo.cmd
+                && !combo.ctrl
+                && !combo.option
+                && !combo.shift;
+            if in_panel && save_key && self.ivars().side_panel.get().is_some_and(|panel| panel.save_shortcut()) {
                 return objc2::runtime::Bool::YES;
             }
             if responder

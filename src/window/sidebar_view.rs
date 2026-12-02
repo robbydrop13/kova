@@ -35,6 +35,7 @@ use super::sidebar::{
 use super::sidebar_model::{CockpitVm, GroupVm, SidebarList, SidebarModel, TileVm};
 #[cfg(test)]
 use super::sidebar_model::RoutineVm;
+use super::sidebar_harness;
 use super::sidebar_sched::{self, SchedButton, SchedHit, SchedLayout, SchedSpot};
 use super::sidebar_agents::{self, AgentsHit, AgentsLayout};
 use super::sidebar_ui::{PaneAction, TabAction};
@@ -162,7 +163,7 @@ const BUTTON_D: f64 = 22.0;
 const BUTTON_GAP: f64 = 2.0;
 const BUTTON_RADIUS: f64 = 6.0;
 const UNREAD_DOT_D: f64 = 6.0;
-const HINT_H: f64 = 20.0;
+pub(super) const HINT_H: f64 = 20.0;
 /// Pixels of travel before a pressed header or tile lifts into a drag.
 const DRAG_THRESHOLD: f64 = 3.0;
 /// The lifted tile: a touch larger and slightly translucent (KovaLink's
@@ -319,6 +320,8 @@ pub enum RowKind {
     SchedHeader { group: crate::routines::Group, count: usize },
     /// One routine of the scheduled view, by its index in `model.routines`.
     Routine { index: usize },
+    /// One line of the Harness view's tree, by its index in `model.harness`.
+    Harness { index: usize },
     /// The Cockpit entry: every action that waits on the user, one click
     /// from its page.
     Cockpit,
@@ -360,6 +363,22 @@ pub struct Row {
     pub sched_confirm: Option<Rect>,
 }
 
+impl Row {
+    /// A row with no buttons of its own: the whole frame is its target.
+    pub fn plain(kind: RowKind, frame: Rect) -> Row {
+        Row {
+            kind,
+            frame,
+            glyphs: Vec::new(),
+            actions: Vec::new(),
+            detail: Rect::default(),
+            answer: None,
+            sched: Vec::new(),
+            sched_confirm: None,
+        }
+    }
+}
+
 /// What a point of the list lands on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListHit {
@@ -387,6 +406,8 @@ pub enum ListHit {
     NeedAnswer(PaneId),
     /// A row or button of the Agents list.
     Agent(AgentsHit),
+    /// A line of the Harness tree: fold a section, open a folder, edit a file.
+    Harness(usize),
     Empty,
 }
 
@@ -406,7 +427,8 @@ fn arms_press(hit: ListHit) -> bool {
         | ListHit::Sched(_)
         | ListHit::Cockpit
         | ListHit::NeedAnswer(_)
-        | ListHit::Agent(_) => true,
+        | ListHit::Agent(_)
+        | ListHit::Harness(_) => true,
         // Headers and tiles arm themselves: they may become a drag instead.
         ListHit::Header(_) | ListHit::Tile(_) | ListHit::Empty => false,
     }
@@ -470,6 +492,7 @@ fn hint_text(model: &SidebarModel) -> &'static str {
         SidebarList::Agents if model.agents.panes.is_empty() => "No agents in this window",
         SidebarList::Agents => "",
         SidebarList::Panes => "\u{2318}T new tab \u{b7} \u{2318}D split",
+        SidebarList::Harness => "no harness files found",
     }
 }
 
@@ -495,6 +518,10 @@ impl ListLayout {
             let hint_y = sched.hint_y;
             let content_h = sched.content_h;
             return ListLayout { width, rows, sched, hint_y, content_h, ..Default::default() };
+        }
+        if model.view == SidebarList::Harness {
+            let (rows, hint_y, content_h) = sidebar_harness::layout(&model.harness, width);
+            return ListLayout { width, rows, hint_y, content_h, ..Default::default() };
         }
         // The Cockpit entry: the first thing in the list, above the groups,
         // and it scrolls with them.
@@ -606,6 +633,7 @@ impl ListLayout {
                     sidebar_sched::hit(row, x, y).map_or(ListHit::Empty, ListHit::Sched)
                 }
                 RowKind::Cockpit => ListHit::Cockpit,
+                RowKind::Harness { index } => ListHit::Harness(index),
                 // The Agents list's rows carry their own buttons (the
                 // `Open` of a closed roster entry) and their own landing.
                 RowKind::AgentStat(_)
@@ -921,12 +949,13 @@ pub struct ChromeLayout {
     /// its hit region.
     pub pill: Rect,
     /// The three view-switcher buttons on the top row, left to right.
-    pub switch: [Rect; 3],
+    pub switch: [Rect; SWITCH_LISTS.len()],
     pub list: Rect,
 }
 
 /// The list each switcher button selects, in the order they are drawn.
-pub const SWITCH_LISTS: [SidebarList; 3] = [SidebarList::Panes, SidebarList::Agents, SidebarList::Scheduled];
+pub const SWITCH_LISTS: [SidebarList; 4] =
+    [SidebarList::Panes, SidebarList::Agents, SidebarList::Scheduled, SidebarList::Harness];
 
 /// The width of the Next pill around its content: the side padding, the
 /// filled play and its gap when the pill is clickable, the label, and the
@@ -1508,6 +1537,7 @@ impl SidebarView {
                 sched_meta: Vec::new(),
                 agents: Default::default(),
                 agent_state: Default::default(),
+                harness: Vec::new(),
                 meta_right: None,
             },
             layout: ListLayout::default(),
@@ -1677,6 +1707,7 @@ impl SidebarView {
                 SidebarList::Panes => Icon::Sidebar,
                 SidebarList::Agents => Icon::Users,
                 SidebarList::Scheduled => Icon::Clock,
+                SidebarList::Harness => Icon::Sliders,
             };
             stroke_icon(icon, rect, SWITCH_ICON_D, fg, if pressed { 0.85 } else { 1.0 });
             // The badge's ground ring first, then the badge: it has to read
@@ -1856,7 +1887,7 @@ define_class!(
             // Bind the rects first: adding a cursor rect is an AppKit call.
             let panels: Vec<CGRect> = {
                 let sh = self.ivars().shared.borrow();
-                if matches!(sh.model.view, SidebarList::Scheduled | SidebarList::Agents) {
+                if matches!(sh.model.view, SidebarList::Scheduled | SidebarList::Agents | SidebarList::Harness) {
                     sh.layout.rows.iter().map(|r| r.frame.cg()).collect()
                 } else {
                     // The Cockpit entry is a target of its own, like a panel.
@@ -2110,6 +2141,7 @@ impl SidebarListView {
             kova.close_cockpit();
         }
         match hit {
+            ListHit::Harness(index) => kova.sidebar_harness_hit(index),
             ListHit::Sched(SchedHit::Section(group)) => kova.sidebar_sched_section(group),
             ListHit::Sched(hit) => {
                 // Bind the row before calling out: the borrow must be gone,
@@ -2349,6 +2381,7 @@ impl SidebarListView {
                 RowKind::Tile { .. } => lifted_row == Some(ri),
                 RowKind::SchedHeader { .. }
                 | RowKind::Routine { .. }
+                | RowKind::Harness { .. }
                 | RowKind::Cockpit
                 | RowKind::AgentStat(_)
                 | RowKind::AgentHeader { .. }
@@ -2419,6 +2452,9 @@ impl SidebarListView {
         match row.kind {
             RowKind::SchedHeader { .. } | RowKind::Routine { .. } => {
                 sidebar_sched::draw(sh, &sh.model.routines, &sh.model.sched, row, &frame, sh.hovered, sh.pressed, alpha);
+            }
+            RowKind::Harness { index } => {
+                sidebar_harness::draw(sh, &sh.model.harness, index, &frame, sh.hovered, sh.pressed, alpha);
             }
             RowKind::Header { group } => {
                 if let Some(g) = sh.model.groups.get(group) {
@@ -2916,6 +2952,7 @@ mod tests {
             sched_meta: Vec::new(),
             agents: Default::default(),
             agent_state: Default::default(),
+            harness: Vec::new(),
             meta_right: None,
         }
     }
@@ -3174,12 +3211,12 @@ mod tests {
     #[test]
     fn the_chrome_stacks_the_top_row_the_title_the_meta_row_and_the_list() {
         let c = ChromeLayout::new(W, 600.0, Some(40.0), 130.0);
-        // Top row: three 26 pt buttons, 2 apart, 10 from the inner right
+        // Top row: four 26 pt buttons, 2 apart, 10 from the inner right
         // edge, on the traffic lights' own row.
-        let switch_left = W - 1.0 - 10.0 - (3.0 * 26.0 + 2.0 * 2.0);
+        let switch_left = W - 1.0 - 10.0 - (4.0 * 26.0 + 3.0 * 2.0);
         assert_eq!(c.switch[0], Rect::new(switch_left, 6.0, 26.0, 26.0));
         assert_eq!(c.switch[1].x, c.switch[0].right() + 2.0);
-        assert_eq!(c.switch[2].right(), W - 1.0 - 10.0);
+        assert_eq!(c.switch[3].right(), W - 1.0 - 10.0);
         // Title row, 40 tall: the name 14 in, the pill 12 from the right,
         // 24 tall.
         assert_eq!(c.title, Rect::new(14.0, 38.0, W - 1.0 - 12.0 - 130.0 - 8.0 - 14.0, 40.0));
@@ -3226,7 +3263,9 @@ mod tests {
             let c = ChromeLayout::new(w, 600.0, Some(40.0), 130.0);
             let inner = w - 1.0;
             assert!(c.switch[0].x >= 0.0);
-            assert_eq!(c.switch[2].right(), inner - 10.0);
+            assert_eq!(c.switch[3].right(), inner - 10.0);
+            // Clear of the traffic lights (they end before 70 pt).
+            assert!(c.switch[0].x >= 70.0);
             for (rect, list) in c.switch.iter().zip(SWITCH_LISTS) {
                 assert_eq!(c.hit(rect.x + 13.0, rect.y + 13.0), ChromeHit::ViewSwitch(list));
             }

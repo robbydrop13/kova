@@ -84,11 +84,15 @@ pub enum Icon {
     Mic,
     /// `inbox`: the Cockpit entry, every action that waits on the user.
     Inbox,
+    /// `sliders`: the Harness view, the files that steer the agents.
+    Sliders,
+    /// `folder`: a folder of the Harness tree.
+    Folder,
 }
 
 /// Every icon, walked by the grid test so a new variant is never forgotten.
 #[cfg(test)]
-pub const ALL: [Icon; 31] = [
+pub const ALL: [Icon; 33] = [
     Icon::ChevronDown,
     Icon::ChevronRight,
     Icon::ChevronLeft,
@@ -120,6 +124,8 @@ pub const ALL: [Icon; 31] = [
     Icon::Send,
     Icon::Mic,
     Icon::Inbox,
+    Icon::Sliders,
+    Icon::Folder,
 ];
 
 /// One stroke of an icon, in grid coordinates.
@@ -289,6 +295,27 @@ impl Icon {
                 svg_arc((18.55, 5.11), (16.76, 4.0), 2.0, false, false),
                 Polyline(vec![(16.76, 4.0), (7.24, 4.0)]),
                 svg_arc((7.24, 4.0), (5.45, 5.11), 2.0, false, false),
+            ],
+            Icon::Sliders => vec![
+                Polyline(vec![(4.0, 21.0), (4.0, 14.0)]),
+                Polyline(vec![(4.0, 10.0), (4.0, 3.0)]),
+                Polyline(vec![(12.0, 21.0), (12.0, 12.0)]),
+                Polyline(vec![(12.0, 8.0), (12.0, 3.0)]),
+                Polyline(vec![(20.0, 21.0), (20.0, 16.0)]),
+                Polyline(vec![(20.0, 12.0), (20.0, 3.0)]),
+                Polyline(vec![(1.0, 14.0), (7.0, 14.0)]),
+                Polyline(vec![(9.0, 8.0), (15.0, 8.0)]),
+                Polyline(vec![(17.0, 16.0), (23.0, 16.0)]),
+            ],
+            Icon::Folder => vec![
+                Polyline(vec![(22.0, 8.0), (22.0, 19.0)]),
+                svg_arc((22.0, 19.0), (20.0, 21.0), 2.0, false, true),
+                Polyline(vec![(20.0, 21.0), (4.0, 21.0)]),
+                svg_arc((4.0, 21.0), (2.0, 19.0), 2.0, false, true),
+                Polyline(vec![(2.0, 19.0), (2.0, 5.0)]),
+                svg_arc((2.0, 5.0), (4.0, 3.0), 2.0, false, true),
+                Polyline(vec![(4.0, 3.0), (9.0, 3.0), (11.0, 6.0), (20.0, 6.0)]),
+                svg_arc((20.0, 6.0), (22.0, 8.0), 2.0, false, true),
             ],
             Icon::Mic => vec![
                 svg_arc((12.0, 1.0), (9.0, 4.0), 3.0, false, false),
@@ -470,7 +497,7 @@ mod tests {
 
     #[test]
     fn every_icon_stays_on_the_grid() {
-        assert_eq!(ALL.len(), 31);
+        assert_eq!(ALL.len(), 33);
         for icon in ALL {
             let segments = icon.segments();
             assert!(!segments.is_empty(), "{icon:?} draws nothing");

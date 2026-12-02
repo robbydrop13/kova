@@ -15,6 +15,8 @@ mod appkit_input;
 mod ask;
 mod ask_card;
 mod handoff;
+mod harness;
+mod harness_page;
 mod decision_sheet;
 mod doctor;
 mod bookmarks;

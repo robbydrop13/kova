@@ -44,6 +44,7 @@ kova render chat --transcript <jsonl> --out <file.html>
 kova render sheet --sheet <json> --out <file.html> [--from <who>] [--light]
 kova render question --message <text or @file> --out <file.html>
       [--from <who>] [--button <label>]... [--input] [--light]
+kova render harness --out <file.html> [--file <path>] [--light]
 ```
 
 The pages are what the app would show: `[chat] rewrite_markers` and
@@ -61,6 +62,7 @@ reason on stderr, nothing written).
 | `chat` | a Claude transcript, read as the chat reads it (the window from the end, widened until it holds the exchanges shown) | the thread. `--markers` is `[chat] rewrite_markers`, `--base` the folder relative paths are read against, `--unfold` opens the `Version précédente` rows. Prints what it read; exit 1 when a text the assistant wrote in the exchanges shown is not on the page |
 | `sheet` | a decision sheet file (`kova ask --decisions`) | the sheet as the side panel shows it, unanswered |
 | `question` | a long `kova ask` message | the question as the side panel shows it |
+| `harness` | `~/.config/kova/harness.toml` (or the default set) and one file of it | the file in the side panel's editor (the tree's first file without `--file`); prints the tree the sidebar's Harness list shows, every folder open |
 
 Not rendered: what Kova draws natively (the terminal, the sidebar, the
 floating `kova ask` card), and the Cockpit's chat column inside the Cockpit

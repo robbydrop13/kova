@@ -315,10 +315,10 @@ column, `Stop` after a filled `square` (interrupt colour, primary on hover) at t
 
 ### 3.7.1 View switcher
 
-Three buttons on the top row, right-aligned 10 from the inner edge, on the
+Four buttons on the top row, right-aligned 10 from the inner edge, on the
 traffic lights' own row: 26 pt each, 2 apart, radius 6 (`SWITCH_LISTS`).
 `sidebar` shows the panes, `users` the agents,
-`clock` the scheduled routines. The icons are 15 pt strokes: the selected
+`clock` the scheduled routines, `sliders` the harness files (3.7.6). The icons are 15 pt strokes: the selected
 one sits on `SEL_BG` in `SEL_TEXT`, the others are `TEXT_TERTIARY` and take
 a 10 % white ground under the mouse (16 % while pressed). A press on a
 button switches lists; the rest of the row still drags the window.
@@ -567,6 +567,29 @@ after `OPEN_TIMEOUT_MS` (20 s) if the roster still shows the entry closed.
 
 `tests/fixtures/team/list.json` holds the made-up roster the parsing and
 matching tests use; no real name is tracked.
+
+### 3.7.6 Harness list (`SidebarList::Harness`)
+
+The files that steer the agent sessions, as a plain file tree
+(`src/harness.rs`, pure and tested; drawn by `sidebar_harness.rs`). Which
+files: the `[[section]]`s of `~/.config/kova/harness.toml` (a `name`, its
+`paths`, an optional `exclude` of names), or, without that file, a default
+set under `~/.claude` (CLAUDE.md, skills, agents, settings and hooks, routine
+prompts, every project's memory folder). A path is a file, a folder, or has
+one `*` component: each match is a node named after what the star matched (a
+Claude project folder reads back as the path it encodes). Only text files
+(`harness::EDITABLE`) are listed; hidden entries, `archive`, `logs`, `state`,
+`target`, `node_modules`, `__pycache__` are skipped, a folder with nothing to
+edit is left out, a path reached twice (a symlink) is listed once, and
+top-level files of the same name show their folder (`Claap/CLAUDE.md`). The
+tree is read again at most every 3 s, only while the list shows.
+
+Rows, 24 pt, 1 apart, indented 14 per level: a section header (chevron,
+name, file count; folds), a folder (chevron, `folder` icon; opens, closed at
+first), a file (`file-text` icon). A click on a file opens it in the side
+panel's editor (`docs/side-panel.md`, Harness files); the file the panel
+shows is the selected row (`SEL_BG`). The meta row reads `N files · K
+sections`. Empty: `no harness files found`.
 
 ### 3.7.5 Cockpit entry (`SidebarList::Panes`)
 

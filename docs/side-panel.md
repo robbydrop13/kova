@@ -147,3 +147,22 @@ http(s), mailto or relative target (no `javascript:`), an image only a local
 one (a remote image would tell its server the file was opened), and the page
 runs no script. The file is checked once a second while the
 panel shows it and rendered again when it changes.
+
+## Harness files
+
+A file clicked in the sidebar's Harness list (`PanelTarget::Harness`) opens
+in Kova's editor (`src/harness_page.rs`): its short path, a plain monospace
+text area, Reload and Save (Cmd+S, caught by `performKeyEquivalent` while
+the panel has the keyboard). Tab inserts two spaces. The page is loaded on
+`about:blank` and posts through the sheet's handler (`kovaSheet`):
+`harness-save` with the text and the digest of what it read, `harness-reload`.
+Kova saves only the path the panel shows, and only while the tree lists it
+(`harness::lists`, on a fresh scan): a page cannot write anywhere else.
+`harness::save` refuses when the file changed on disk since the page read it,
+writes through a temporary file renamed onto the symlink's target (the link
+stays a link, the mode is kept), and answers `kovaSaved(digest)` or
+`kovaSaveFailed(words)`. A change on disk while the file is shown calls
+`kovaDiskChanged()`: the page reads it again when it holds no edits, else
+says so and keeps them. Files over 2 MB or not UTF-8 show why and no editor.
+The panel history does not record these pages. A theme switch leaves the
+page as it is, so no edit is lost; reopening it draws it in the new theme.

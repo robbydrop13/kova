@@ -49,7 +49,8 @@ impl Stored {
             PanelTarget::Html(p) => Stored::Html(p.clone()),
             PanelTarget::File(p) => Stored::File(p.clone()),
             PanelTarget::Sheet(id) => Stored::Sheet(id.clone()),
-            PanelTarget::History | PanelTarget::Question(_) => return None,
+            // A harness file is reached from its own list, never from here.
+            PanelTarget::History | PanelTarget::Question(_) | PanelTarget::Harness(_) => return None,
         })
     }
 

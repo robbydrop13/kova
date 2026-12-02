@@ -118,6 +118,9 @@ pub enum PanelTarget {
     Question(String),
     /// What the panel opened lately (`panel_history`).
     History,
+    /// A file of the sidebar's Harness view, in Kova's editor
+    /// (`harness_page`): saved only while the tree lists it.
+    Harness(PathBuf),
 }
 
 impl PanelTarget {
@@ -125,7 +128,7 @@ impl PanelTarget {
     pub fn fallback_title(&self) -> String {
         match self {
             PanelTarget::Web(url) => url.clone(),
-            PanelTarget::Markdown(p) | PanelTarget::Html(p) | PanelTarget::File(p) => {
+            PanelTarget::Markdown(p) | PanelTarget::Html(p) | PanelTarget::File(p) | PanelTarget::Harness(p) => {
                 p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
             }
             PanelTarget::Sheet(_) => "Decision".to_string(),
@@ -150,7 +153,9 @@ impl PanelTarget {
     pub fn external(&self) -> String {
         match self {
             PanelTarget::Web(url) => url.clone(),
-            PanelTarget::Markdown(p) | PanelTarget::Html(p) | PanelTarget::File(p) => p.to_string_lossy().into_owned(),
+            PanelTarget::Markdown(p) | PanelTarget::Html(p) | PanelTarget::File(p) | PanelTarget::Harness(p) => {
+                p.to_string_lossy().into_owned()
+            }
             PanelTarget::Sheet(_) | PanelTarget::Question(_) | PanelTarget::History => String::new(),
         }
     }
@@ -720,6 +725,7 @@ impl SidePanelView {
                 let html = super::panel_history::page();
                 unsafe { web.loadHTMLString_baseURL(&NSString::from_str(&html), None) };
             }
+            PanelTarget::Harness(path) => self.render_harness(&web, path),
         }
         let title = self.ivars().title.borrow().clone();
         let fallback = target.fallback_title();
@@ -821,8 +827,9 @@ impl SidePanelView {
             }
             return;
         }
-        let path = match self.ivars().current.borrow().as_ref() {
-            Some(PanelTarget::Markdown(p)) => p.clone(),
+        let (path, harness) = match self.ivars().current.borrow().as_ref() {
+            Some(PanelTarget::Markdown(p)) => (p.clone(), false),
+            Some(PanelTarget::Harness(p)) => (p.clone(), true),
             _ => return,
         };
         let now = std::time::Instant::now();
@@ -832,7 +839,14 @@ impl SidePanelView {
         self.ivars().last_mtime_check.set(Some(now));
         let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         if mtime.is_some() && mtime != self.ivars().rendered_mtime.get() {
-            self.render_markdown_file(web, &path);
+            if harness {
+                // The page decides: read again when it holds no edits, else
+                // say so and keep them (its next Save is refused).
+                self.ivars().rendered_mtime.set(mtime);
+                unsafe { web.evaluateJavaScript_completionHandler(&NSString::from_str("kovaDiskChanged()"), None) };
+            } else {
+                self.render_markdown_file(web, &path);
+            }
         }
     }
 
@@ -888,6 +902,66 @@ impl SidePanelView {
         let base = path.parent().map(|d| NSURL::fileURLWithPath(&NSString::from_str(&format!("{}/", d.to_string_lossy()))));
         unsafe { web.loadHTMLString_baseURL(&NSString::from_str(&html), base.as_deref()) };
         self.ivars().rendered_mtime.set(std::fs::metadata(path).and_then(|m| m.modified()).ok());
+    }
+
+    /// A harness file in the editor, on `about:blank` like a sheet: the
+    /// one origin whose posts Kova takes.
+    fn render_harness(&self, web: &WKWebView, path: &Path) {
+        let file = crate::harness::read(path);
+        let html = crate::harness_page::render(
+            &crate::harness::short_home(path),
+            file.as_ref().map(|(t, d)| (t.as_str(), d.as_str())).map_err(|e| e.as_str()),
+            tokens::get(),
+            crate::theme::is_light(),
+            crate::decision_sheet::HANDLER,
+        );
+        unsafe { web.loadHTMLString_baseURL(&NSString::from_str(&html), None) };
+        self.ivars().rendered_mtime.set(std::fs::metadata(path).and_then(|m| m.modified()).ok());
+    }
+
+    /// The file the panel edits, if it shows a harness file.
+    pub fn harness_path(&self) -> Option<PathBuf> {
+        match self.ivars().current.borrow().as_ref() {
+            Some(PanelTarget::Harness(p)) => Some(p.clone()),
+            _ => None,
+        }
+    }
+
+    /// Cmd+S while the panel has the keyboard: save the harness file it
+    /// edits. False when it shows something else.
+    pub fn save_shortcut(&self) -> bool {
+        let (Some(_), Some(web)) = (self.harness_path(), self.ivars().web.get()) else { return false };
+        unsafe { web.evaluateJavaScript_completionHandler(&NSString::from_str("kovaSave && kovaSave()"), None) };
+        true
+    }
+
+    /// What the harness page posted: save its text, or read the file again.
+    fn harness_post(&self, web: &WKWebView, path: &Path, value: &serde_json::Value) {
+        match value.get("type").and_then(|t| t.as_str()) {
+            Some("harness-reload") => self.render_harness(web, path),
+            Some("harness-save") => {
+                let text = value.get("text").and_then(|t| t.as_str()).unwrap_or_default();
+                let base = value.get("base").and_then(|t| t.as_str()).unwrap_or_default();
+                let result = if crate::harness::lists(&crate::harness::snapshot(true), path) {
+                    crate::harness::save(path, text, base).map_err(|e| e.words())
+                } else {
+                    Err("Not saved: this file is no longer in the harness list".to_string())
+                };
+                let script = match &result {
+                    Ok(digest) => {
+                        log::info!("harness: saved {}", path.display());
+                        self.ivars().rendered_mtime.set(std::fs::metadata(path).and_then(|m| m.modified()).ok());
+                        format!("kovaSaved({})", serde_json::Value::from(digest.as_str()))
+                    }
+                    Err(words) => {
+                        log::warn!("harness: {} not saved: {}", path.display(), words);
+                        format!("kovaSaveFailed({})", serde_json::Value::from(words.as_str()))
+                    }
+                };
+                unsafe { web.evaluateJavaScript_completionHandler(&NSString::from_str(&script), None) };
+            }
+            _ => {}
+        }
     }
 
     fn web_view(&self, mtm: MainThreadMarker) -> Retained<WKWebView> {
@@ -1189,7 +1263,10 @@ define_class!(
             let Some(web) = (unsafe { message.webView() }) else { return };
             let Some(panel) = panel_of(&web) else { return };
             let question = panel.question_id();
-            let Some(id) = panel.sheet_id().or(question.clone()) else { return };
+            let harness = panel.harness_path();
+            if harness.is_none() && panel.sheet_id().is_none() && question.is_none() {
+                return;
+            }
             let frame = unsafe { message.frameInfo() };
             let frame_url = unsafe { frame.request() }.URL().and_then(|u| u.absoluteString()).map(|s| s.to_string());
             let page_url = unsafe { web.URL() }.and_then(|u| u.absoluteString()).map(|s| s.to_string());
@@ -1199,10 +1276,17 @@ define_class!(
             }
             let body = unsafe { message.body() };
             let Some(text) = body.downcast_ref::<NSString>().map(|s| s.to_string()) else { return };
-            if text.len() > 512 * 1024 {
+            // A harness file is saved whole: up to its own limit, not a sheet's.
+            let limit = if harness.is_some() { crate::harness::MAX_BYTES as usize * 6 + 1024 } else { 512 * 1024 };
+            if text.len() > limit {
                 return;
             }
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+            if let Some(path) = harness {
+                panel.harness_post(&web, &path, &value);
+                return;
+            }
+            let Some(id) = panel.sheet_id().or(question.clone()) else { return };
             let done = value.get("type").and_then(|t| t.as_str()) == Some("done");
             let question = question.is_some();
             SHEET_POSTS.with(|p| p.borrow_mut().push(SheetPost { id, done, question, answers: value }));

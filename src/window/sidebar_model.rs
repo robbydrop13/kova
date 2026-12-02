@@ -28,6 +28,8 @@ pub enum SidebarList {
     Agents,
     /// The scheduled local routines (`crate::routines`).
     Scheduled,
+    /// The files that steer the agent sessions (`crate::harness`), as a tree.
+    Harness,
 }
 
 impl SidebarList {
@@ -37,6 +39,7 @@ impl SidebarList {
             SidebarList::Panes => "Panes",
             SidebarList::Agents => "Agents",
             SidebarList::Scheduled => "Scheduled",
+            SidebarList::Harness => "Harness",
         }
     }
 }
@@ -206,6 +209,8 @@ pub struct SidebarModel {
     /// The Agents view's selected stat tile and folding, in flight reopens
     /// included; default for every other list.
     pub agent_state: AgentsState,
+    /// The Harness view's visible lines. Empty for every other list.
+    pub harness: Vec<crate::harness::TreeRow>,
     /// The word the meta row keeps at its right. Only the Scheduled list has
     /// one (`now 18:45`); the panes draw the sort button there instead.
     pub meta_right: Option<String>,
@@ -543,6 +548,7 @@ impl SidebarModel {
             sched_meta: Vec::new(),
             agents: AgentsVm::default(),
             agent_state: AgentsState::default(),
+            harness: Vec::new(),
             meta_right: None,
         }
     }

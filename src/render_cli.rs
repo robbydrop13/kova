@@ -42,6 +42,10 @@ kova render: write Kova's pages as HTML files, without a window
         [--from <who>] [--button <label>]... [--input] [--light]
       A long `kova ask` question as the side panel shows it.
 
+  kova render harness --out <file.html> [--file <path>] [--light]
+      A harness file in the side panel's editor (the first file of the tree
+      without --file), and the tree the sidebar's Harness view lists, on stdout.
+
 The pages are what the app would show: `[chat] rewrite_markers` and `[links] refs_file`
 come from Kova's config unless --markers or --refs is given; --no-config ignores it.
 
@@ -145,7 +149,8 @@ pub fn run(args: &[String]) -> i32 {
         "chat" => render_chat(&a),
         "sheet" => render_sheet(&a),
         "question" => render_question(&a),
-        other => Err(format!("'{other}' is not a page (cockpit, chat, sheet, question)")),
+        "harness" => render_harness(&a),
+        other => Err(format!("'{other}' is not a page (cockpit, chat, sheet, question, harness)")),
     });
     match done {
         Ok(code) => code,
@@ -413,6 +418,45 @@ fn render_question(a: &Args) -> Result<i32, String> {
         None => message.to_string(),
     };
     let html = crate::decision_sheet::render_question(a.get("--from").unwrap_or("agent"), &message, &a.all("--button"), a.has("--input"), a.palette());
+    write(Path::new(a.need("--out")?), &html)?;
+    Ok(0)
+}
+
+fn render_harness(a: &Args) -> Result<i32, String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+    let sections = crate::harness::scan(&crate::harness::load_sections(&home), &home);
+    // The tree as the sidebar lists it, every folder opened.
+    fn walk(nodes: &[crate::harness::Node], depth: usize, first: &mut Option<PathBuf>) {
+        for n in nodes {
+            match n {
+                crate::harness::Node::Dir { name, children, .. } => {
+                    println!("{}{}/", "  ".repeat(depth + 1), name);
+                    walk(children, depth + 1, first);
+                }
+                crate::harness::Node::File { name, path } => {
+                    println!("{}{}", "  ".repeat(depth + 1), name);
+                    first.get_or_insert_with(|| path.clone());
+                }
+            }
+        }
+    }
+    let mut first = None;
+    for s in &sections {
+        println!("{} ({})", s.name, s.files());
+        walk(&s.nodes, 0, &mut first);
+    }
+    let file = match a.get("--file") {
+        Some(f) => PathBuf::from(f),
+        None => first.ok_or("the harness lists no file")?,
+    };
+    let read = crate::harness::read(&file);
+    let html = crate::harness_page::render(
+        &crate::harness::short_home(&file),
+        read.as_ref().map(|(t, d)| (t.as_str(), d.as_str())).map_err(|e| e.as_str()),
+        a.palette(),
+        a.has("--light"),
+        crate::decision_sheet::HANDLER,
+    );
     write(Path::new(a.need("--out")?), &html)?;
     Ok(0)
 }

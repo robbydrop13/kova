@@ -167,6 +167,8 @@ pub(super) struct SidebarState {
     pub(super) agents: sidebar_agents::AgentsState,
     /// When each pane entered the state it is in now, the view's own clock.
     pub(super) agents_clock: sidebar_agents::AgentsClock,
+    /// The Harness view's folded sections and opened folders.
+    pub(super) harness: crate::harness::TreeState,
 }
 
 impl SidebarState {
@@ -186,6 +188,7 @@ impl SidebarState {
             sched: SchedState::default(),
             agents: sidebar_agents::AgentsState::default(),
             agents_clock: sidebar_agents::AgentsClock::default(),
+            harness: crate::harness::TreeState::default(),
         }
     }
 }
@@ -592,7 +595,7 @@ impl KovaView {
                 crate::routines::snapshot()
                     .map(|rs| rs.iter().map(|r| RoutineVm::of(r, open.as_deref() == Some(&r.name))).collect())
             }
-            SidebarList::Panes | SidebarList::Agents => None,
+            SidebarList::Panes | SidebarList::Agents | SidebarList::Harness => None,
         };
         let mut model = SidebarModel::build(&facts, sort, unread, list, routines, &needs);
         model.routine_failed = routine_failed;
@@ -626,6 +629,20 @@ impl KovaView {
             model.agents = agents;
             model.agent_state = st.agents.clone();
             model.summary = vec![(sidebar_agents::summary_words(&model.agents), sidebar::SummaryRun::Dot)];
+            model.meta_right = None;
+        }
+        if list == SidebarList::Harness {
+            // Scanned again at most every few seconds (`harness::snapshot`);
+            // the file the panel edits is the selected row.
+            let sections = crate::harness::snapshot(false);
+            let selected = self.ivars().side_panel.get().and_then(|p| p.harness_path());
+            let st = self.ivars().sidebar.borrow();
+            model.harness = crate::harness::rows(&sections, &st.harness, selected.as_deref());
+            let files: usize = sections.iter().map(crate::harness::Section::files).sum();
+            model.summary = vec![(
+                format!("{} files \u{b7} {} sections", files, sections.len()),
+                sidebar::SummaryRun::Dot,
+            )];
             model.meta_right = None;
         }
         view.set_model(model);
@@ -821,6 +838,26 @@ impl KovaView {
             Some(open) if open == name => None,
             _ => Some(name.to_string()),
         };
+    }
+
+    /// A click on a line of the Harness tree: fold a section, open or close
+    /// a folder, or edit a file in the side panel.
+    pub(super) fn sidebar_harness_hit(&self, index: usize) {
+        let sections = crate::harness::snapshot(false);
+        let row = {
+            let st = self.ivars().sidebar.borrow();
+            let selected = self.ivars().side_panel.get().and_then(|p| p.harness_path());
+            crate::harness::rows(&sections, &st.harness, selected.as_deref()).into_iter().nth(index)
+        };
+        let Some(row) = row else { return };
+        match row.kind {
+            crate::harness::RowKind::Section { .. } => self.ivars().sidebar.borrow_mut().harness.toggle_section(&row.key),
+            crate::harness::RowKind::Dir { .. } => self.ivars().sidebar.borrow_mut().harness.toggle_dir(&row.key),
+            crate::harness::RowKind::File { .. } => {
+                self.open_in_side_panel(super::side_panel::PanelTarget::Harness(std::path::PathBuf::from(&row.key)));
+            }
+        }
+        self.sync_sidebar();
     }
 
     /// A click on a section header of the Scheduled list: fold or unfold it.
