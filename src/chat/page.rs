@@ -740,6 +740,19 @@ a.path {{ color: var(--accent); text-decoration: none; }} a.path:hover, .bubble 
     const t = e.target;
     if (t === box) keepBox(); else if (t.tagName === "TEXTAREA") keepField(t);
   }});
+  // A passage selected in the transcript goes to the box as a `- ` line:
+  // the page tells the selection when the mouse is released (after the
+  // last click of a double or triple one), Kova answers with the line
+  // (`restore`). The selection and the focus stay: Cmd+C still copies.
+  let quoteTimer = null;
+  document.addEventListener("mouseup", (e) => {{
+    clearTimeout(quoteTimer);
+    quoteTimer = setTimeout(() => {{
+      const sel = window.getSelection();
+      const inLog = sel.rangeCount && !sel.isCollapsed && log.contains(sel.getRangeAt(0).commonAncestorContainer);
+      post({{ type: "quote", text: inLog ? String(sel) : "" }});
+    }}, e.detail > 1 ? 350 : 0);
+  }});
   // Voice typing: the pill Kova drives, the clean text inserted at the
   // cursor, the last dictations to put back.
   const pill = $("pill"), bars = Array.from(pill.querySelectorAll(".bar"));
@@ -875,7 +888,7 @@ a.path {{ color: var(--accent); text-decoration: none; }} a.path:hover, .bubble 
     if (m.attach) {{ images.push(...m.attach); chips(); }}
     if (m.voice) applyVoice(m.voice);
     if (m.dictated) {{ insertAt(m.dictated.text); if (m.dictated.send) send(); }}
-    if (m.restore) {{ box.value = box.value ? box.value + "\n" + m.restore : m.restore; grow(); keepBox(); }}
+    if (m.restore) {{ box.value = box.value && !box.value.endsWith("\n") ? box.value + "\n" + m.restore : box.value + m.restore; grow(); box.scrollTop = box.scrollHeight; keepBox(); }}
     if (m.note) {{
       $("note").textContent = m.note;
       clearTimeout(noteTimer);
@@ -1502,7 +1515,13 @@ mod tests {
         assert!(page.contains(r#"post({ type: "draft", text: box.value })"#), "the box");
         assert!(page.contains(r#"post({ type: "draft", card: c.dataset.key, cls: t.className, text: t.value })"#), "a card's field");
         assert!(page.contains("if (m.fields) m.fields.forEach((f) => saved.set(fieldKey(f.card, f.cls), f.text));"));
-        assert!(page.contains(r#"m.restore : m.restore; grow(); keepBox(); }"#), "a text put back is a draft again");
+        assert!(page.contains(r#"box.value + m.restore; grow(); box.scrollTop = box.scrollHeight; keepBox(); }"#), "a text put back is a draft again");
+        assert!(page.contains(r#"box.value && !box.value.endsWith("\n") ? box.value + "\n" + m.restore"#), "on a line of its own");
+        // A passage selected in the transcript is told when the mouse is
+        // released, and only there: the box and the cards quote nothing.
+        assert!(page.contains(r#"document.addEventListener("mouseup""#));
+        assert!(page.contains(r#"log.contains(sel.getRangeAt(0).commonAncestorContainer)"#));
+        assert!(page.contains(r#"post({ type: "quote", text: inLog ? String(sel) : "" })"#));
         // The Cockpit's chat has no terminal to go back to.
         assert!(!page.contains(r#"data-act="terminal""#));
         // The ask cards: the Cockpit's look on the design system's dark

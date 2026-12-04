@@ -124,6 +124,8 @@ struct ChatState {
     queue_reason: &'static str,
     note: Option<String>,
     restore: Option<String>,
+    /// The passage of the transcript last selected (`input::Quote`).
+    quote: input::Quote,
     /// The cards' fields as typed before the page went, for the fresh page.
     fields: Vec<input::Field>,
     /// The images pasted into the box, by their files: only these go with a message.
@@ -182,6 +184,7 @@ impl ChatState {
             queue_reason: "",
             note: None,
             restore: None,
+            quote: input::Quote::default(),
             fields: Vec::new(),
             pasted: Vec::new(),
             attach: Vec::new(),
@@ -519,6 +522,18 @@ impl KovaView {
                 }
                 Reply::Nothing
             }
+            // The transcript's selection when the mouse was released: a
+            // new passage is added to the box as a `- ` line, never sent.
+            "quote" => match st.quote.take(&s("text")) {
+                Some(line) => {
+                    st.restore = Some(match st.restore.take() {
+                        Some(waiting) => format!("{waiting}\n{line}"),
+                        None => line,
+                    });
+                    Reply::Push
+                }
+                None => Reply::Nothing,
+            },
             "voice-press" => {
                 st.voice.press(crate::surface::monotonic_ms(), None);
                 Reply::Push

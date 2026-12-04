@@ -314,6 +314,29 @@ impl Outbox {
     }
 }
 
+/// A passage selected in the chat's transcript, as the line the box gets:
+/// `- ` and the passage on one line (a selection over several lines or
+/// paragraphs has its line breaks and runs of spaces turned into one space).
+/// The same selection finished again (a click that leaves it as it was)
+/// gives nothing; once the selection is gone, the same passage counts anew.
+#[derive(Debug, Default)]
+pub struct Quote {
+    last: String,
+}
+
+impl Quote {
+    /// The page's selection when the mouse was released, empty when there
+    /// is none: the line to add to the box, if any.
+    pub fn take(&mut self, selection: &str) -> Option<String> {
+        let line = selection.split_whitespace().collect::<Vec<_>>().join(" ");
+        if line == self.last {
+            return None;
+        }
+        self.last = line;
+        (!self.last.is_empty()).then(|| format!("- {}", self.last))
+    }
+}
+
 /// The most card fields remembered for one pane: past it, a new one is not kept.
 pub const DRAFT_FIELDS_MAX: usize = 32;
 
@@ -388,6 +411,22 @@ impl Drafts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_passage_selected_in_the_chat_is_one_dash_line_added_once() {
+        // Robin, 04/12: selecting a passage of the chat puts it in the box
+        // on a line of its own, `- passage`.
+        let mut quote = Quote::default();
+        assert_eq!(quote.take("Noted in the README, the « human tone » rule").as_deref(), Some("- Noted in the README, the « human tone » rule"));
+        // The mouse released again on the same selection adds nothing.
+        assert_eq!(quote.take("Noted in the README, the « human tone » rule"), None);
+        // Several lines or paragraphs are one line.
+        assert_eq!(quote.take("  first line\nsecond\tline\n\nnext paragraph \n").as_deref(), Some("- first line second line next paragraph"));
+        // No selection adds nothing, and the same passage selected anew counts.
+        assert_eq!(quote.take(""), None);
+        assert_eq!(quote.take(" \n "), None);
+        assert_eq!(quote.take("first line second line next paragraph").as_deref(), Some("- first line second line next paragraph"));
+    }
 
     #[test]
     fn a_draft_is_kept_per_pane_until_sent_or_emptied() {
