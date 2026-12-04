@@ -126,6 +126,8 @@ struct ChatState {
     restore: Option<String>,
     /// The passage of the transcript last selected (`input::Quote`).
     quote: input::Quote,
+    /// A passage was just quoted: the box takes the keyboard (`Update::quoted`).
+    quoted: bool,
     /// The cards' fields as typed before the page went, for the fresh page.
     fields: Vec<input::Field>,
     /// The images pasted into the box, by their files: only these go with a message.
@@ -185,6 +187,7 @@ impl ChatState {
             note: None,
             restore: None,
             quote: input::Quote::default(),
+            quoted: false,
             fields: Vec::new(),
             pasted: Vec::new(),
             attach: Vec::new(),
@@ -523,13 +526,16 @@ impl KovaView {
                 Reply::Nothing
             }
             // The transcript's selection when the mouse was released: a
-            // new passage is added to the box as a `- ` line, never sent.
+            // new passage is added to the box as a `- … : ` line, never
+            // sent, and the box takes the keyboard within the page only
+            // (the click was in it: no window or app is brought forward).
             "quote" => match st.quote.take(&s("text")) {
                 Some(line) => {
                     st.restore = Some(match st.restore.take() {
                         Some(waiting) => format!("{waiting}\n{line}"),
                         None => line,
                     });
+                    st.quoted = true;
                     Reply::Push
                 }
                 None => Reply::Nothing,
@@ -1310,7 +1316,8 @@ fn chat_poll(st: &mut ChatState, pane: &Pane, files: bool) -> Option<page::Updat
     update.dictated = polled.text.map(|text| page::Dictated { text, send: crate::voice::auto_send() });
     update.first = std::mem::take(&mut st.first);
     update.focus = std::mem::take(&mut st.focus);
-    changed |= update.note.is_some() || update.restore.is_some() || update.fields.is_some() || update.attach.is_some() || update.dictated.is_some() || update.first || update.focus;
+    update.quoted = std::mem::take(&mut st.quoted);
+    changed |= update.note.is_some() || update.restore.is_some() || update.fields.is_some() || update.attach.is_some() || update.dictated.is_some() || update.first || update.focus || update.quoted;
     changed.then_some(update)
 }
 

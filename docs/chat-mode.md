@@ -308,10 +308,14 @@ text the assistant wrote in the exchanges shown is not on the page
   queued message being edited, and nothing survives a restart of Kova.
 - A passage selected in the transcript goes to the box (04/12/2026): when
   the mouse is released the page tells the selection (`quote`) and Kova
-  adds `- passage` on a line of its own at the end of the box
-  (`chat::input::Quote`), a selection over several lines as one line.
-  Nothing is sent, the selection and the focus stay (Cmd+C still copies),
-  and the same selection finished again adds nothing.
+  adds `- passage : ` on a line of its own at the end of the box
+  (`chat::input::Quote`), a selection over several lines as one line, the
+  French ` : ` only a space when the passage already ends with `:`. The
+  box then takes the keyboard, its cursor at the end, so the comment is
+  typed right away (`Update::quoted`): the focus moves inside the page
+  only, no window or app is brought forward. Nothing is sent, and the same
+  selection finished again adds nothing. The transcript's selection goes
+  when the box takes the focus, so Cmd+C copies from the box, not from it.
 - The queue lives with the page: messages still queued are dropped when
   the column closes or the other chief is picked.
 - The first 4 MB are parsed on the main thread, and every change renders the

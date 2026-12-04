@@ -315,8 +315,10 @@ impl Outbox {
 }
 
 /// A passage selected in the chat's transcript, as the line the box gets:
-/// `- ` and the passage on one line (a selection over several lines or
-/// paragraphs has its line breaks and runs of spaces turned into one space).
+/// `- `, the passage on one line (a selection over several lines or
+/// paragraphs has its line breaks and runs of spaces turned into one space)
+/// and ` : `, French style, for the comment typed right after it (only a
+/// space when the passage already ends with `:`).
 /// The same selection finished again (a click that leaves it as it was)
 /// gives nothing; once the selection is gone, the same passage counts anew.
 #[derive(Debug, Default)]
@@ -333,7 +335,11 @@ impl Quote {
             return None;
         }
         self.last = line;
-        (!self.last.is_empty()).then(|| format!("- {}", self.last))
+        if self.last.is_empty() {
+            return None;
+        }
+        let colon = if self.last.ends_with(':') { " " } else { " : " };
+        Some(format!("- {}{colon}", self.last))
     }
 }
 
@@ -415,17 +421,20 @@ mod tests {
     #[test]
     fn a_passage_selected_in_the_chat_is_one_dash_line_added_once() {
         // Robin, 04/12: selecting a passage of the chat puts it in the box
-        // on a line of its own, `- passage`.
+        // on a line of its own, `- passage : `, his comment typed after it.
         let mut quote = Quote::default();
-        assert_eq!(quote.take("Noted in the README, the « human tone » rule").as_deref(), Some("- Noted in the README, the « human tone » rule"));
+        assert_eq!(quote.take("Noted in the README, the « human tone » rule").as_deref(), Some("- Noted in the README, the « human tone » rule : "));
         // The mouse released again on the same selection adds nothing.
         assert_eq!(quote.take("Noted in the README, the « human tone » rule"), None);
         // Several lines or paragraphs are one line.
-        assert_eq!(quote.take("  first line\nsecond\tline\n\nnext paragraph \n").as_deref(), Some("- first line second line next paragraph"));
+        assert_eq!(quote.take("  first line\nsecond\tline\n\nnext paragraph \n").as_deref(), Some("- first line second line next paragraph : "));
         // No selection adds nothing, and the same passage selected anew counts.
         assert_eq!(quote.take(""), None);
         assert_eq!(quote.take(" \n "), None);
-        assert_eq!(quote.take("first line second line next paragraph").as_deref(), Some("- first line second line next paragraph"));
+        assert_eq!(quote.take("first line second line next paragraph").as_deref(), Some("- first line second line next paragraph : "));
+        // A passage that already ends with a colon does not get a second one.
+        assert_eq!(quote.take("Two options:\n").as_deref(), Some("- Two options: "));
+        assert_eq!(quote.take("Deux options :").as_deref(), Some("- Deux options : "));
     }
 
     #[test]

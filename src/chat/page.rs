@@ -486,6 +486,9 @@ pub struct Update {
     pub first: bool,
     /// Give the box the keyboard.
     pub focus: bool,
+    /// A passage of the transcript was just quoted in the box (`restore`):
+    /// the box takes the keyboard, its cursor at the end, for the comment.
+    pub quoted: bool,
 }
 
 /// The banner as the page shows it: its state (a class) and its text.
@@ -740,10 +743,11 @@ a.path {{ color: var(--accent); text-decoration: none; }} a.path:hover, .bubble 
     const t = e.target;
     if (t === box) keepBox(); else if (t.tagName === "TEXTAREA") keepField(t);
   }});
-  // A passage selected in the transcript goes to the box as a `- ` line:
-  // the page tells the selection when the mouse is released (after the
-  // last click of a double or triple one), Kova answers with the line
-  // (`restore`). The selection and the focus stay: Cmd+C still copies.
+  // A passage selected in the transcript goes to the box as a `- … : `
+  // line: the page tells the selection when the mouse is released (after
+  // the last click of a double or triple one), Kova answers with the line
+  // (`restore`, `quoted`) and the box takes the keyboard, its cursor at
+  // the end, for the comment.
   let quoteTimer = null;
   document.addEventListener("mouseup", (e) => {{
     clearTimeout(quoteTimer);
@@ -903,6 +907,7 @@ a.path {{ color: var(--accent); text-decoration: none; }} a.path:hover, .bubble 
       scroll.scrollTop = scroll.scrollHeight;
     }}
     if (m.focus) box.focus();
+    if (m.quoted) {{ box.focus(); box.setSelectionRange(box.value.length, box.value.length); box.scrollTop = box.scrollHeight; }}
     if (missing) post({{ type: "resync" }});
   }}
   // The queue as "en attente" bubbles, editable and cancellable until they
@@ -1522,6 +1527,10 @@ mod tests {
         assert!(page.contains(r#"document.addEventListener("mouseup""#));
         assert!(page.contains(r#"log.contains(sel.getRangeAt(0).commonAncestorContainer)"#));
         assert!(page.contains(r#"post({ type: "quote", text: inLog ? String(sel) : "" })"#));
+        // The quoted passage gives the box the keyboard, its cursor at the
+        // end, after the line is put in (`restore` runs before).
+        let quoted = page.find(r#"if (m.quoted) { box.focus(); box.setSelectionRange(box.value.length, box.value.length);"#).expect("quoted");
+        assert!(page.find("if (m.restore)").is_some_and(|r| r < quoted));
         // The Cockpit's chat has no terminal to go back to.
         assert!(!page.contains(r#"data-act="terminal""#));
         // The ask cards: the Cockpit's look on the design system's dark
