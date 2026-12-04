@@ -471,8 +471,11 @@ pub struct Update {
     pub queued: Option<Vec<Queued>>,
     /// A one-off line under the box.
     pub note: Option<String>,
-    /// Text to put back in the box (a message that was not sent).
+    /// Text to put back in the box (a message that was not sent, or what
+    /// was typed before the page went).
     pub restore: Option<String>,
+    /// What was typed in the cards' fields before the page went, to put back.
+    pub fields: Option<Vec<super::input::Field>>,
     /// Images just pasted: their chips in the box.
     pub attach: Option<Vec<Attach>>,
     /// The voice typing pill, when it changed.
@@ -724,6 +727,19 @@ a.path {{ color: var(--accent); text-decoration: none; }} a.path:hover, .bubble 
   const log = $("log"), scroll = $("scroll"), box = $("box"), cardsEl = $("cards");
   const opened = new Set();
   let noteTimer = null;
+  // What is typed and not sent is told to Kova at each change: the page goes
+  // when the chat is out of sight, and the text comes back with the next one.
+  const saved = new Map();
+  const fieldKey = (card, cls) => card + "\n" + cls;
+  function keepBox() {{ post({{ type: "draft", text: box.value }}); }}
+  function keepField(t) {{
+    const c = t.closest("[data-key]");
+    if (c && cardsEl.contains(c)) post({{ type: "draft", card: c.dataset.key, cls: t.className, text: t.value }});
+  }}
+  document.addEventListener("input", (e) => {{
+    const t = e.target;
+    if (t === box) keepBox(); else if (t.tagName === "TEXTAREA") keepField(t);
+  }});
   // Voice typing: the pill Kova drives, the clean text inserted at the
   // cursor, the last dictations to put back.
   const pill = $("pill"), bars = Array.from(pill.querySelectorAll(".bar"));
@@ -747,7 +763,7 @@ a.path {{ color: var(--accent); text-decoration: none; }} a.path:hover, .bubble 
     const lead = before && !/\s$/.test(before) ? " " : "";
     const tail = after && !/^\s/.test(after) ? " " : "";
     box.setRangeText(lead + text + tail, s, e, "end");
-    box.focus(); grow();
+    box.focus(); grow(); keepBox();
   }}
   function histList() {{
     const el = $("vhist");
@@ -820,6 +836,13 @@ a.path {{ color: var(--accent); text-decoration: none; }} a.path:hover, .bubble 
             n.replaceWith(fresh);
             if (focus) {{ focus[0].focus(); focus[0].setSelectionRange(focus[1], focus[2]); }}
           }}
+          // What was typed in a card's field before the page went.
+          if (parent === cardsEl) fresh.querySelectorAll("textarea").forEach((t) => {{
+            const k = fieldKey(e.id, t.className);
+            if (!saved.has(k)) return;
+            if (!t.value) t.value = saved.get(k);
+            saved.delete(k);
+          }});
           n = fresh; reopen(n);
         }}
       }}
@@ -839,6 +862,7 @@ a.path {{ color: var(--accent); text-decoration: none; }} a.path:hover, .bubble 
       missing = reconcile(log, m.entries, $("more")) || missing;
       $("more").classList.toggle("on", !!m.more);
     }}
+    if (m.fields) m.fields.forEach((f) => saved.set(fieldKey(f.card, f.cls), f.text));
     if (m.cards) missing = reconcile(cardsEl, m.cards, null) || missing;
     const last = log.lastElementChild;
     log.querySelectorAll(".streaming").forEach((n) => {{ if (n !== last || !m.working) n.classList.remove("streaming"); }});
@@ -851,7 +875,7 @@ a.path {{ color: var(--accent); text-decoration: none; }} a.path:hover, .bubble 
     if (m.attach) {{ images.push(...m.attach); chips(); }}
     if (m.voice) applyVoice(m.voice);
     if (m.dictated) {{ insertAt(m.dictated.text); if (m.dictated.send) send(); }}
-    if (m.restore) {{ box.value = box.value ? box.value + "\n" + m.restore : m.restore; grow(); }}
+    if (m.restore) {{ box.value = box.value ? box.value + "\n" + m.restore : m.restore; grow(); keepBox(); }}
     if (m.note) {{
       $("note").textContent = m.note;
       clearTimeout(noteTimer);
@@ -963,7 +987,7 @@ a.path {{ color: var(--accent); text-decoration: none; }} a.path:hover, .bubble 
     e.preventDefault();
     if (t.readOnly || !t.value.trim()) return;
     post({{ type: "ask", id: t.closest(".card").dataset.key, act: "instruct", text: t.value }});
-    t.value = "";
+    t.value = ""; keepField(t);
   }});
   document.addEventListener("keydown", (e) => {{ if (e.key === "Escape" && !$("snz").hidden) snzClose(); }});
   document.addEventListener("click", (e) => {{
@@ -1474,6 +1498,11 @@ mod tests {
         assert!(page.contains(r#"<script nonce="abc123">"#));
         assert!(!page.contains("onclick"), "no inline handler: the policy would refuse it anyway");
         assert!(page.contains("<title>&lt;x&gt;</title>"));
+        // What is typed is told to Kova at each change, and put back.
+        assert!(page.contains(r#"post({ type: "draft", text: box.value })"#), "the box");
+        assert!(page.contains(r#"post({ type: "draft", card: c.dataset.key, cls: t.className, text: t.value })"#), "a card's field");
+        assert!(page.contains("if (m.fields) m.fields.forEach((f) => saved.set(fieldKey(f.card, f.cls), f.text));"));
+        assert!(page.contains(r#"m.restore : m.restore; grow(); keepBox(); }"#), "a text put back is a draft again");
         // The Cockpit's chat has no terminal to go back to.
         assert!(!page.contains(r#"data-act="terminal""#));
         // The ask cards: the Cockpit's look on the design system's dark

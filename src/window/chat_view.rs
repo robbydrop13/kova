@@ -64,6 +64,9 @@ pub struct ChatSlot {
     frame: Cell<Option<(f64, f64, f64, f64)>>,
     /// The theme the page was loaded in (`theme::generation`).
     theme: Cell<u64>,
+    /// What is typed and not sent, by pane: it outlives the page, which goes
+    /// each time the chat is out of sight.
+    drafts: RefCell<input::Drafts>,
 }
 
 /// The chat of one pane, from the moment it is shown.
@@ -121,6 +124,8 @@ struct ChatState {
     queue_reason: &'static str,
     note: Option<String>,
     restore: Option<String>,
+    /// The cards' fields as typed before the page went, for the fresh page.
+    fields: Vec<input::Field>,
     /// The images pasted into the box, by their files: only these go with a message.
     pasted: Vec<String>,
     attach: Vec<page::Attach>,
@@ -177,6 +182,7 @@ impl ChatState {
             queue_reason: "",
             note: None,
             restore: None,
+            fields: Vec::new(),
             pasted: Vec::new(),
             attach: Vec::new(),
             voice: crate::voice_io::Dictation::default(),
@@ -226,11 +232,16 @@ impl ChatState {
     }
 
     /// The chat shows again on `pane_id`: a fresh state for the fresh page,
-    /// with what a parked one still owed to that pane.
-    fn resumed(parked: Option<ChatState>, pane_id: PaneId, load: String) -> ChatState {
+    /// with what a parked one still owed to that pane, and what was typed
+    /// there and not sent (`draft`), put back in the box and the cards.
+    fn resumed(parked: Option<ChatState>, pane_id: PaneId, load: String, draft: Option<&input::Draft>) -> ChatState {
         let mut st = ChatState::new(pane_id, load);
         if let Some(old) = parked.filter(|old| old.pane_id == pane_id && old.owes()) {
             st.owed_from(old);
+        }
+        if let Some(draft) = draft {
+            st.restore = Some(draft.text.clone()).filter(|t| !t.is_empty());
+            st.fields = draft.fields.clone();
         }
         st
     }
@@ -352,7 +363,10 @@ impl KovaView {
             slot.theme.set(generation);
             let nonce = crate::ask::new_question_id().replace('-', "");
             let parked = slot.state.borrow_mut().take();
-            slot.state.replace(Some(ChatState::resumed(parked, pane_id, nonce.clone())));
+            let mut drafts = slot.drafts.borrow_mut();
+            drafts.retain(|id| self.with_pane(id, |_| ()).is_some());
+            slot.state.replace(Some(ChatState::resumed(parked, pane_id, nonce.clone(), drafts.get(pane_id))));
+            drop(drafts);
             let title = self.with_pane(pane_id, |p| p.display_title("Chat")).unwrap_or_default();
             let html = page::shell(&theme(), &title, &nonce);
             unsafe { web.loadHTMLString_baseURL(&NSString::from_str(&html), None) };
@@ -496,6 +510,15 @@ impl KovaView {
                 st.shown_queued = None;
                 Reply::Push
             }
+            // What the box or a card's field holds, at each change.
+            "draft" => {
+                let mut drafts = self.ivars().chat.drafts.borrow_mut();
+                match msg.get("card").and_then(Value::as_str) {
+                    Some(card) => drafts.set_field(st.pane_id, card, &s("cls"), &s("text")),
+                    None => drafts.set_box(st.pane_id, &s("text")),
+                }
+                Reply::Nothing
+            }
             "voice-press" => {
                 st.voice.press(crate::surface::monotonic_ms(), None);
                 Reply::Push
@@ -541,6 +564,9 @@ impl KovaView {
                     .map(|list| list.iter().filter_map(Value::as_str).filter(|p| st.pasted.iter().any(|q| q == p)).map(str::to_string).collect())
                     .unwrap_or_default();
                 let text = input::with_images(&s("text"), &images);
+                // The page emptied its box; a text refused goes back into it
+                // (`restore`) and is a draft again.
+                self.ivars().chat.drafts.borrow_mut().set_box(st.pane_id, "");
                 // A menu that takes text waits: the box answers it, at once.
                 if let Some(menu) = &st.menu
                     && let Some(answer) = cards::box_answer(menu, &text)
@@ -581,6 +607,8 @@ impl KovaView {
                     st.note = Some(e);
                     st.sent_cards.remove(&id);
                     st.shown_cards = None;
+                } else {
+                    self.ivars().chat.drafts.borrow_mut().clear_card(st.pane_id, &id);
                 }
                 Reply::Push
             }
@@ -602,6 +630,7 @@ impl KovaView {
                         crate::app::app_delegate(mtm)
                             .ivars()
                             .queue_ask_action(super::ask_actions::AskAction::Answer { id: id.clone(), action, text });
+                        self.ivars().chat.drafts.borrow_mut().clear_card(st.pane_id, &id);
                         step
                     }
                     Err(e) => {
@@ -625,6 +654,11 @@ impl KovaView {
             }
             "ask" => {
                 self.chat_ask_act(st, &s("id"), &s("act"), &s("text"));
+                // The card leaves the chat (snoozed, hidden, done): its
+                // fields with it. An instruction's field is emptied by the page.
+                if s("act") != "instruct" {
+                    self.ivars().chat.drafts.borrow_mut().clear_card(st.pane_id, &s("id"));
+                }
                 Reply::Push
             }
             "permission" => {
@@ -1251,6 +1285,7 @@ fn chat_poll(st: &mut ChatState, pane: &Pane, files: bool) -> Option<page::Updat
     }
     update.note = st.note.take();
     update.restore = st.restore.take();
+    update.fields = (!st.fields.is_empty()).then(|| std::mem::take(&mut st.fields));
     update.attach = (!st.attach.is_empty()).then(|| std::mem::take(&mut st.attach));
     if st.shown_voice.as_ref() != Some(&polled.pill) {
         st.shown_voice = Some(polled.pill.clone());
@@ -1260,7 +1295,7 @@ fn chat_poll(st: &mut ChatState, pane: &Pane, files: bool) -> Option<page::Updat
     update.dictated = polled.text.map(|text| page::Dictated { text, send: crate::voice::auto_send() });
     update.first = std::mem::take(&mut st.first);
     update.focus = std::mem::take(&mut st.focus);
-    changed |= update.note.is_some() || update.restore.is_some() || update.attach.is_some() || update.dictated.is_some() || update.first || update.focus;
+    changed |= update.note.is_some() || update.restore.is_some() || update.fields.is_some() || update.attach.is_some() || update.dictated.is_some() || update.first || update.focus;
     changed.then_some(update)
 }
 
@@ -1369,7 +1404,7 @@ mod tests {
         assert!(parked.parked && !parked.ready, "no page listens while parked");
         assert_eq!(parked.outbox.queue().len(), 1);
 
-        let back = ChatState::resumed(Some(parked), 7, "load-2".into());
+        let back = ChatState::resumed(Some(parked), 7, "load-2".into(), None);
         assert!(!back.parked && back.first && back.load == "load-2", "a fresh page");
         let queue: Vec<&str> = back.outbox.queue().iter().map(|p| p.text.as_str()).collect();
         assert_eq!(queue, ["relance les tests"]);
@@ -1399,8 +1434,35 @@ mod tests {
     #[test]
     fn a_parked_message_never_reaches_another_pane() {
         let parked = waiting(7, "pour le chef 7").parked();
-        let other = ChatState::resumed(parked, 8, "load-2".into());
+        let other = ChatState::resumed(parked, 8, "load-2".into(), None);
         assert!(other.outbox.queue().is_empty());
+    }
+
+    #[test]
+    fn what_was_typed_and_not_sent_comes_back_with_the_fresh_page() {
+        // Robin, 04/12: a draft typed in the chat was gone after a look at
+        // a tab. The page goes with the chat (nothing owed, no state left);
+        // the draft is the slot's, by pane.
+        let mut drafts = input::Drafts::default();
+        drafts.set_box(7, "un brouillon\nsur deux lignes");
+        drafts.set_field(7, "q-1", "ans", "ma réponse");
+        assert!(ChatState::new(7, "load-1".into()).parked().is_none(), "the page's state goes");
+
+        let mut back = ChatState::resumed(None, 7, "load-2".into(), drafts.get(7));
+        assert_eq!(back.restore.as_deref(), Some("un brouillon\nsur deux lignes"));
+        assert_eq!(back.fields, [input::Field { card: "q-1".into(), cls: "ans".into(), text: "ma réponse".into() }]);
+        // Told to the page once it listens, with its first update.
+        back.ready = true;
+        let json = page::update_script(&page::Update { restore: back.restore.take(), fields: Some(std::mem::take(&mut back.fields)), ..Default::default() });
+        assert!(json.contains(r#""restore":"un brouillon\nsur deux lignes""#) && json.contains(r#""fields":[{"card":"q-1","cls":"ans","text":"ma réponse"}]"#), "{json}");
+
+        // Another chief's chat never shows it, and a draft sent is gone.
+        let other = ChatState::resumed(None, 8, "load-3".into(), drafts.get(8));
+        assert!(other.restore.is_none() && other.fields.is_empty());
+        drafts.set_box(7, "");
+        drafts.clear_card(7, "q-1");
+        let after = ChatState::resumed(None, 7, "load-4".into(), drafts.get(7));
+        assert!(after.restore.is_none() && after.fields.is_empty());
     }
 
     #[test]

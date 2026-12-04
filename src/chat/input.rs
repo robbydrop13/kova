@@ -314,9 +314,132 @@ impl Outbox {
     }
 }
 
+/// The most card fields remembered for one pane: past it, a new one is not kept.
+pub const DRAFT_FIELDS_MAX: usize = 32;
+
+/// A card's field as typed and not sent: the card's id, the field's class
+/// on the page (`ans`, `ins`, `cfield`), its text.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Field {
+    pub card: String,
+    pub cls: String,
+    pub text: String,
+}
+
+/// What is typed in one pane's chat and not sent: the box and its cards' fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Draft {
+    pub text: String,
+    pub fields: Vec<Field>,
+}
+
+/// What is typed in the chat and not sent, by pane. The page tells it at
+/// each change and gets it back when it loads again: the page goes each
+/// time the chat is out of sight (the Cockpit left for a tab, the column
+/// closed, an overlay over it), and before 04/12/2026 the text went with it.
+/// Kept until it is sent or emptied; in memory only, a pane's id does not
+/// outlive the app.
+#[derive(Debug, Default)]
+pub struct Drafts {
+    by: std::collections::HashMap<u32, Draft>,
+}
+
+impl Drafts {
+    /// The box's text as it stands; empty forgets it.
+    pub fn set_box(&mut self, pane: u32, text: &str) {
+        self.by.entry(pane).or_default().text = text.to_string();
+        self.tidy(pane);
+    }
+
+    /// A card field's text as it stands; empty forgets it.
+    pub fn set_field(&mut self, pane: u32, card: &str, cls: &str, text: &str) {
+        let draft = self.by.entry(pane).or_default();
+        draft.fields.retain(|f| !(f.card == card && f.cls == cls));
+        if !text.is_empty() && draft.fields.len() < DRAFT_FIELDS_MAX {
+            draft.fields.push(Field { card: card.to_string(), cls: cls.to_string(), text: text.to_string() });
+        }
+        self.tidy(pane);
+    }
+
+    /// The card was answered or filed: its fields are no longer drafts.
+    pub fn clear_card(&mut self, pane: u32, card: &str) {
+        if let Some(draft) = self.by.get_mut(&pane) {
+            draft.fields.retain(|f| f.card != card);
+        }
+        self.tidy(pane);
+    }
+
+    pub fn get(&self, pane: u32) -> Option<&Draft> {
+        self.by.get(&pane)
+    }
+
+    /// Drop the drafts of the panes that are gone.
+    pub fn retain(&mut self, alive: impl Fn(u32) -> bool) {
+        self.by.retain(|pane, _| alive(*pane));
+    }
+
+    fn tidy(&mut self, pane: u32) {
+        if self.by.get(&pane).is_some_and(|d| d.text.is_empty() && d.fields.is_empty()) {
+            self.by.remove(&pane);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_draft_is_kept_per_pane_until_sent_or_emptied() {
+        let mut drafts = Drafts::default();
+        drafts.set_box(7, "relance les");
+        drafts.set_box(7, "relance les tests");
+        drafts.set_box(9, "autre chef");
+        assert_eq!(drafts.get(7).map(|d| d.text.as_str()), Some("relance les tests"), "the last text typed");
+        assert_eq!(drafts.get(9).map(|d| d.text.as_str()), Some("autre chef"), "each pane its own");
+        assert!(drafts.get(8).is_none());
+        // Sent, or erased by hand: nothing comes back.
+        drafts.set_box(7, "");
+        assert!(drafts.get(7).is_none());
+        // A pane closed takes its draft along.
+        drafts.retain(|pane| pane != 9);
+        assert!(drafts.get(9).is_none());
+    }
+
+    #[test]
+    fn a_card_field_is_kept_by_card_and_field_until_the_card_is_answered() {
+        let mut drafts = Drafts::default();
+        drafts.set_field(7, "q-1", "ans", "oui mais");
+        drafts.set_field(7, "q-1", "ins", "une consigne");
+        drafts.set_field(7, "q-2", "ans", "non");
+        drafts.set_field(7, "q-1", "ans", "oui mais demain");
+        let of = |d: &Drafts, card: &str, cls: &str| {
+            d.get(7).and_then(|d| d.fields.iter().find(|f| f.card == card && f.cls == cls)).map(|f| f.text.clone())
+        };
+        assert_eq!(of(&drafts, "q-1", "ans").as_deref(), Some("oui mais demain"), "one text per field, the last");
+        assert_eq!(of(&drafts, "q-1", "ins").as_deref(), Some("une consigne"));
+        assert_eq!(drafts.get(7).map(|d| d.fields.len()), Some(3));
+        // The instruction sent: the page empties the field.
+        drafts.set_field(7, "q-1", "ins", "");
+        assert_eq!(of(&drafts, "q-1", "ins"), None);
+        drafts.clear_card(7, "q-1");
+        assert_eq!(of(&drafts, "q-1", "ans"), None);
+        assert_eq!(of(&drafts, "q-2", "ans").as_deref(), Some("non"), "the other card keeps its own");
+        drafts.clear_card(7, "q-2");
+        assert!(drafts.get(7).is_none(), "nothing typed, nothing kept");
+    }
+
+    #[test]
+    fn the_fields_kept_for_a_pane_are_bounded() {
+        let mut drafts = Drafts::default();
+        for i in 0..DRAFT_FIELDS_MAX + 5 {
+            drafts.set_field(1, &format!("q-{i}"), "ans", "x");
+        }
+        assert_eq!(drafts.get(1).map(|d| d.fields.len()), Some(DRAFT_FIELDS_MAX));
+        // A field already kept still follows what is typed.
+        drafts.set_field(1, "q-0", "ans", "xy");
+        assert!(drafts.get(1).is_some_and(|d| d.fields.iter().any(|f| f.card == "q-0" && f.text == "xy")));
+    }
 
     #[test]
     fn an_ask_user_question_menu_is_no_composer() {

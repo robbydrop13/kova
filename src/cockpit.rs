@@ -2228,12 +2228,17 @@ function takeText(card) {
   delete typed[card.dataset.key];
   return text;
 }
+// A draft being rewritten and an answer being typed, by card: kept like
+// `typed` while the card is folded or out of the list (another view, a
+// filter), until the text is sent or put back.
+const rewritten = {}, answers = {};
 // The list is replaced whole; a draft being rewritten keeps its text, its
 // caret and the keyboard.
 function setList(html) {
-  const keep = {};
+  const keep = rewritten;
   document.querySelectorAll('textarea.bd').forEach(t => {
-    if (edited(t)) keep[t.closest('.card').dataset.key] = { orig: t.dataset.orig, value: t.value };
+    const key = t.closest('.card').dataset.key;
+    if (edited(t)) keep[key] = { orig: t.dataset.orig, value: t.value }; else delete keep[key];
   });
   const a = document.activeElement;
   const focusKey = a && a.classList && a.classList.contains('bd') ? a.closest('.card').dataset.key : null;
@@ -2244,10 +2249,11 @@ function setList(html) {
   document.querySelectorAll('.card').forEach(card => {
     const f = card.querySelector('textarea.ins');
     if (f && f.value) typed[card.dataset.key] = f.value; else if (f) delete typed[card.dataset.key];
+    const an = card.querySelector('textarea.ans');
+    if (an && an.value) answers[card.dataset.key] = an.value; else if (an) delete answers[card.dataset.key];
     inner[card.dataset.key] = {
       open: [...card.querySelectorAll('details')].map(d => d.open),
       scroll: [...card.querySelectorAll('pre.scroll')].map(p => p.scrollTop),
-      ans: (card.querySelector('textarea.ans') || {}).value || '',
       why: card.querySelector('div.why:not([hidden]) input.why')
     };
   });
@@ -2256,6 +2262,11 @@ function setList(html) {
   const insSel = insFocus ? [a.selectionStart, a.selectionEnd] : null;
   const whyFocus = a && a.classList && a.classList.contains('why') ? a.closest('.card').dataset.key : null;
   $('list').innerHTML = html;
+  // A pane's card is keyed by its pane: once gone, the next one there is
+  // another question, and never gets this one's answer.
+  Object.keys(answers).forEach(k => {
+    if (k.startsWith('pane:') && !document.querySelector('.card[data-key="' + CSS.escape(k) + '"]')) delete answers[k];
+  });
   document.querySelectorAll('.card').forEach(card => {
     const t = card.querySelector('textarea.bd');
     if (!t) return;
@@ -2269,12 +2280,12 @@ function setList(html) {
     const ins = card.querySelector('textarea.ins');
     if (ins && typed[card.dataset.key]) ins.value = typed[card.dataset.key];
     if (ins && card.dataset.key === insFocus) { ins.focus(); ins.setSelectionRange(insSel[0], insSel[1]); }
+    const ans = card.querySelector('textarea.ans');
+    if (ans) { ans.value = answers[card.dataset.key] || ''; if (card.dataset.key === ansFocus) ans.focus(); }
     const k = inner[card.dataset.key];
     if (!k) return;
     card.querySelectorAll('details').forEach((d, i) => { if (k.open[i]) d.open = true; });
     card.querySelectorAll('pre.scroll').forEach((p, i) => { if (k.scroll[i]) p.scrollTop = k.scroll[i]; });
-    const ans = card.querySelector('textarea.ans');
-    if (ans) { ans.value = k.ans; if (card.dataset.key === ansFocus) ans.focus(); }
     // A reason being typed for Refuser stays open with its text.
     const why = card.querySelector('input.why');
     if (why && k.why) {
@@ -2501,6 +2512,7 @@ document.addEventListener('click', e => {
     const ans = card.querySelector('textarea.ans');
     msg.text = ans ? ans.value : '';
     if (!msg.text.trim()) { if (ans) ans.focus(); return; }
+    delete answers[card.dataset.key];
   }
   // A reply zone's gesture: the field's text goes with it. Go, No go and Vu
   // file the card; a question clears the field and the card stays.

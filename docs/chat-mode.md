@@ -300,6 +300,12 @@ text the assistant wrote in the exchanges shown is not on the page
   switch made while it is shown.
 - The expanded state of tool rows is lost when the page reloads (the
   column closed, or the other chief picked).
+- What is typed and not sent is kept (04/12/2026): the page tells Kova the
+  box's text and each card field's (`draft`, at every change), kept by pane
+  in memory (`chat::input::Drafts`) and put back when the page loads again
+  (`restore`, `fields`). It goes when the message is sent, the card
+  answered, or the field emptied. Not kept: the pasted images' chips, a
+  queued message being edited, and nothing survives a restart of Kova.
 - The queue lives with the page: messages still queued are dropped when
   the column closes or the other chief is picked.
 - The first 4 MB are parsed on the main thread, and every change renders the
