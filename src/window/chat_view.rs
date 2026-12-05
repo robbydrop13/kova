@@ -573,6 +573,8 @@ impl KovaView {
                     match super::side_panel::target_on_disk(&href, cwd.as_deref()) {
                         Some(target) => return Reply::Open(target),
                         None if crate::links::is_web(&href) => st.note = Some("Lien non pris en charge".to_string()),
+                        // A video, a folder: its app, the Finder.
+                        None if crate::links::open_in_app(&href) => {}
                         None => st.note = Some("Fichier introuvable".to_string()),
                     }
                 }

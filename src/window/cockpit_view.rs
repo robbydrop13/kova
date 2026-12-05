@@ -691,6 +691,9 @@ impl KovaView {
                 if let Some(target) = crate::links::open(&s("href"), None) {
                     self.open_in_side_panel(target);
                     self.mark_dirty();
+                } else {
+                    // A video, a folder: its app, the Finder.
+                    crate::links::open_in_app(&s("href"));
                 }
                 true
             }

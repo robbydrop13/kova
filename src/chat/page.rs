@@ -1418,14 +1418,28 @@ mod tests {
     }
 
     #[test]
+    fn a_code_span_to_a_video_or_a_folder_links_when_it_exists() {
+        let dir = std::env::temp_dir().join(format!("kova chat any {}", crate::ask::new_question_id()));
+        std::fs::create_dir_all(dir.join("build dev")).unwrap();
+        std::fs::write(dir.join("run 2.mp4"), "x").unwrap();
+        let [video, folder, missing] = [dir.join("run 2.mp4"), dir.join("build dev"), dir.join("none.mp4")].map(|p| p.to_string_lossy().into_owned());
+        let html = markdown(&format!("Video `{video}`, folder `{folder}`, gone `{missing}`."));
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(html.contains(&format!(r#"data-path="{video}">{video}</a></code>"#)), "{html}");
+        assert!(html.contains(&format!(r#"data-path="{folder}">{folder}</a></code>"#)), "{html}");
+        assert!(html.contains(&format!("<code>{missing}</code>")), "a missing path stays plain: {html}");
+    }
+
+    #[test]
     fn links_open_in_the_panel_but_not_inside_code() {
-        let html = markdown("See https://github.com/a/b/pull/1 and /tmp/r.md, `/tmp/c.md` and `https://x.io`\n\n```\nhttps://y.io\n```\n[plan](~/p/plan.md) [s](/etc/hosts)");
+        let html = markdown("See https://github.com/a/b/pull/1 and /tmp/r.md, `/tmp/c.md` and `https://x.io`\n\n```\nhttps://y.io\n```\n[plan](~/p/plan.md) [s](/etc/hosts) [n](/nowhere/kova/x.rs)");
         assert!(html.contains(r#"<a href="https://github.com/a/b/pull/1">"#));
         assert!(html.contains(r#"data-path="/tmp/r.md""#));
         assert!(html.contains(r#"<code>/tmp/c.md</code>"#) && html.contains(r#"<code>https://x.io</code>"#), "{html}");
         assert!(!html.contains(r#"href="https://y.io""#), "a code block stays text");
         assert!(html.contains(r#"data-path="~/p/plan.md">plan</a>"#));
-        assert!(!html.contains("/etc/hosts"), "a link to another file keeps its text only");
+        assert!(html.contains(r#"data-path="/etc/hosts">s</a>"#), "another file that is there opens in its app: {html}");
+        assert!(!html.contains("/nowhere/kova/x.rs"), "a link to nothing keeps its text only");
         let c = conv(vec![user("u1", "open https://linear.app/x/issue/CLA-1")]);
         assert!(entries(&c, EXCHANGES_STEP, false).0[0].html.contains(r#"<a href="https://linear.app/x/issue/CLA-1">"#));
     }

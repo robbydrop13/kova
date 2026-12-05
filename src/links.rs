@@ -12,6 +12,9 @@
 //!   a path with spaces (`~/AI directory/x.md`), a path relative to the
 //!   base folder or one of its parents (`artifacts/plan.md`), so a sentence
 //!   that happens to start with `/` is never taken for one;
+//! - any other absolute or `~/` path that exists, a file of another type
+//!   (a video, an archive) or a folder: it opens with macOS `open` (its
+//!   app, the Finder), not in the panel (`open_in_app`);
 //! - a markdown link `[label](destination)` to one of those;
 //! - with `linkify_refs`, a bare Linear id (`CLA-123`, `CLAR-`, `CLAD-`), to
 //!   its issue, and a bare `#12345`, to that pull request of the Claap repo.
@@ -112,15 +115,16 @@ fn has_panel_extension(raw: &str) -> bool {
 }
 
 /// Whether the whole of `raw` (a code span, a markdown link's destination)
-/// names a file the panel shows: a path, absolute, `~/` or relative, to a
-/// file that exists.
+/// names something that opens: a path, absolute, `~/` or relative, to a
+/// file the panel shows, or an absolute or `~/` path to any other file or
+/// folder; either one existing.
 pub fn is_file_path(raw: &str, exists: &dyn Fn(&str) -> bool) -> bool {
     !raw.is_empty()
         && raw.len() <= SPACED_PATH_MAX
         && raw.contains('/')
         && !raw.contains("://")
         && !raw.contains(char::is_control)
-        && has_panel_extension(raw)
+        && (has_panel_extension(raw) || side_panel::is_absolute_path(raw))
         && exists(raw)
 }
 
@@ -136,6 +140,9 @@ pub fn is_web(raw: &str) -> bool {
 pub fn find(text: &str, exists: &dyn Fn(&str) -> bool) -> Vec<Link> {
     let mut links = urls(text);
     for path in paths(text, &links, exists) {
+        links.push(path);
+    }
+    for path in other_paths(text, &links, exists) {
         links.push(path);
     }
     // A markdown link is one link: what was found inside it goes.
@@ -396,6 +403,62 @@ fn paths(text: &str, urls: &[Link], exists: &dyn Fn(&str) -> bool) -> Vec<Link> 
     out
 }
 
+/// The absolute and `~/` paths the panel pass (`paths`) left, to a file of
+/// another type or a folder: at each start of a path, the longest one that
+/// exists, up to the end of its line and `SPACED_PATH_MAX` bytes. A path
+/// with spaces goes on only while the folder it is in exists, so a sentence
+/// after a `/` costs a few lookups, not one per word.
+fn other_paths(text: &str, taken: &[Link], exists: &dyn Fn(&str) -> bool) -> Vec<Link> {
+    let mut out: Vec<Link> = Vec::new();
+    let inside = |at: usize, out: &[Link]| out.iter().chain(taken).any(|l| l.start <= at && at < l.end);
+    for (start, _) in text.char_indices() {
+        let rest = &text[start..];
+        if !(rest.starts_with('/') || rest.starts_with("~/")) || !starts_token(text, start) || inside(start, &out) {
+            continue;
+        }
+        let line_end = rest.find('\n').map_or(text.len(), |i| start + i);
+        let cap = line_end.min(start + SPACED_PATH_MAX);
+        // Each word end of the line, the punctuation of the sentence off.
+        let ends = text[start..line_end]
+            .char_indices()
+            .filter(|&(i, c)| c.is_whitespace() && i > 0)
+            .map(|(i, _)| start + i)
+            .chain(std::iter::once(line_end))
+            .take_while(|&e| e <= cap);
+        let mut found = None;
+        let mut dir_ok: Option<(usize, bool)> = None;
+        for end in ends {
+            let candidate = text[start..end].trim_end_matches(|c: char| ".,;:!?)]}>\"'`*_".contains(c));
+            if candidate.contains("://") || candidate.contains(['<', '>', '"', '`']) {
+                break;
+            }
+            // The folder it is in must be there for the path to go on.
+            let slash = start + candidate.rfind('/').unwrap_or(0);
+            let dir = &text[start..slash];
+            let dir_there = match dir_ok {
+                Some((s, ok)) if s == slash => ok,
+                _ => {
+                    let ok = dir.is_empty() || dir == "~" || exists(dir);
+                    dir_ok = Some((slash, ok));
+                    ok
+                }
+            };
+            if !dir_there {
+                break;
+            }
+            if side_panel::is_absolute_path(candidate) && exists(candidate) {
+                found = Some(start + candidate.len());
+            }
+        }
+        if let Some(end) = found
+            && !out.iter().chain(taken).any(|l| l.start < end && start < l.end)
+        {
+            out.push(Link { start, end, kind: Kind::Path, md: None });
+        }
+    }
+    out
+}
+
 /// `text` as HTML: escaped, its links as anchors the page opens in the side
 /// panel (`data-path` for a file, `href` for a URL).
 pub fn linkify_with(text: &str, exists: &dyn Fn(&str) -> bool) -> String {
@@ -501,11 +564,31 @@ pub fn linkify_refs(text: &str) -> String {
     linkify_refs_with(text, &on_disk)
 }
 
-/// `path` names a file the panel would open on a click: the same rule as
-/// the click itself (`side_panel::target_on_disk`), so a link is never dead.
-/// A relative path is read against the pane's folder and its parents.
+/// `path` names something a click opens: the same rules as the click
+/// itself (`side_panel::target_on_disk`, then `side_panel::app_path_on_disk`),
+/// so a link is never dead. A relative path is read against the pane's
+/// folder and its parents.
 pub fn on_disk(path: &str) -> bool {
     BASE.with(|b| matches!(side_panel::target_on_disk(path, b.borrow().as_deref()), Some(t) if !matches!(t, PanelTarget::Web(_))))
+        || side_panel::app_path_on_disk(path).is_some()
+}
+
+/// A clicked path the panel does not show but that exists (a video, a
+/// folder): opened with macOS `open`, its app or the Finder. Whether it was.
+pub fn open_in_app(href: &str) -> bool {
+    let Some(path) = side_panel::app_path_on_disk(href) else { return false };
+    match std::process::Command::new("/usr/bin/open").arg(&path).spawn() {
+        Ok(mut child) => {
+            // Reaped on a thread: `open` returns at once, but a zombie would stay.
+            std::thread::spawn(move || child.wait());
+            log::info!("links: opened {} in its app", path.display());
+            true
+        }
+        Err(e) => {
+            log::warn!("links: cannot open {}: {}", path.display(), e);
+            false
+        }
+    }
 }
 
 #[cfg(test)]
@@ -616,6 +699,28 @@ mod tests {
         assert_eq!(got[3], ("CLA-7".to_string(), Some("https://linear.app/claap/issue/CLA-7".to_string())));
         assert_eq!(got[5].1.as_deref(), Some("https://github.com/claap-app/claap/pull/12345"));
         assert_eq!(got.iter().map(|(t, _)| t.as_str()).collect::<String>(), text, "the pieces give the text back");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn any_existing_absolute_path_is_a_link_a_video_or_a_folder() {
+        let dir = std::env::temp_dir().join(format!("kova links any {}", crate::ask::new_question_id()));
+        std::fs::create_dir_all(dir.join("qa night/build-dev")).unwrap();
+        std::fs::write(dir.join("qa night/run 2.mp4"), "x").unwrap();
+        let video = dir.join("qa night/run 2.mp4").to_string_lossy().into_owned();
+        let folder = dir.join("qa night/build-dev").to_string_lossy().into_owned();
+        let missing = dir.join("qa night/none.mp4").to_string_lossy().into_owned();
+        assert!(is_file_path(&video, &on_disk) && is_file_path(&folder, &on_disk), "a code span: a video, a folder");
+        assert!(!is_file_path(&missing, &on_disk), "nothing there: plain");
+        assert!(!is_file_path("/", &on_disk) && !is_file_path("~/", &on_disk), "the root or home alone: plain");
+        let text = format!("Video {video}, folder ({folder}). Not {missing} nor /v1/list");
+        assert_eq!(
+            targets(&text, &on_disk),
+            [(video.clone(), Kind::Path), (folder.clone(), Kind::Path)],
+            "bare, with spaces, without the sentence's punctuation"
+        );
+        assert_eq!(side_panel::app_path_on_disk(&video).as_deref(), Some(Path::new(&video)), "opens in its app");
+        assert_eq!(side_panel::app_path_on_disk(&missing), None);
         std::fs::remove_dir_all(&dir).ok();
     }
 

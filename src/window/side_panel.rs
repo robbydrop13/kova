@@ -249,6 +249,33 @@ pub fn target_on_disk(raw: &str, cwd: Option<&Path>) -> Option<PanelTarget> {
     target_for(raw, cwd, home.as_deref(), |p| p.is_file())
 }
 
+/// Whether `raw` is written as an absolute or `~/` path naming more than
+/// the root or the home folder (`/`, `~/` alone are not).
+pub fn is_absolute_path(raw: &str) -> bool {
+    let raw = raw.trim();
+    let rest = raw.strip_prefix("~/").or_else(|| raw.strip_prefix('/'));
+    rest.is_some_and(|r| !r.trim_matches('/').is_empty())
+}
+
+/// The path a link names when the panel does not show it but it is there:
+/// an absolute or `~/` path to a file of another type (a video, an archive)
+/// or to a folder, for macOS `open` (its app, the Finder). `None` for what
+/// the panel shows (`target_for`), a relative path, or nothing on disk.
+pub fn app_path_for(raw: &str, home: Option<&Path>, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let raw = raw.trim();
+    let raw = raw.strip_prefix("file://").unwrap_or(raw);
+    if !is_absolute_path(raw) || raw.contains("://") || target_for(raw, None, home, &exists).is_some() {
+        return None;
+    }
+    resolve_path(raw, None, home).filter(|p| exists(p))
+}
+
+/// `app_path_for` against the real filesystem and `$HOME`.
+pub fn app_path_on_disk(raw: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    app_path_for(raw, home.as_deref(), |p| p.exists())
+}
+
 /// What `Ouvrir` would show for an attention entry's action: `target_for`
 /// (an http(s) link, or an existing `.md` / `.html` file, `~/` read as home),
 /// after the `#anchor` of a file is stripped. No working folder: a relative
@@ -1440,6 +1467,19 @@ fn panel_of(web: &WKWebView) -> Option<Retained<SidePanelView>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_the_panel_does_not_show_opens_in_its_app_when_it_is_there() {
+        let home = Path::new("/home/u");
+        let there = |p: &Path| ["/v/run.mp4", "/home/u/dir", "/home/u/plan.md"].iter().any(|t| p == Path::new(t));
+        assert_eq!(app_path_for("/v/run.mp4", Some(home), there), Some(PathBuf::from("/v/run.mp4")));
+        assert_eq!(app_path_for("~/dir", Some(home), there), Some(PathBuf::from("/home/u/dir")), "a folder, the Finder");
+        assert_eq!(app_path_for("~/plan.md", Some(home), there), None, "the panel shows it");
+        assert_eq!(app_path_for("/v/none.mp4", Some(home), there), None, "nothing there");
+        assert_eq!(app_path_for("dir", Some(home), |_| true), None, "relative: no");
+        assert_eq!(app_path_for("/", Some(home), |_| true), None, "the root alone: no");
+        assert_eq!(app_path_for("https://x.io/a", Some(home), |_| true), None);
+    }
 
     #[test]
     fn ouvrir_takes_a_link_or_an_existing_markdown_or_html_file() {

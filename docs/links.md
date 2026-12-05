@@ -11,6 +11,7 @@ them and opens them; the pages only call it.
 | `https://…`, `http://…` | always | the page, in the side panel |
 | An absolute or `~/` path to a `.md` / `.html` file | as written | the file, in the side panel |
 | Any other path to a file the panel shows (`side_panel::FILE_EXTENSIONS`: markdown, HTML, png, jpg, gif, webp, svg, pdf, txt, log, json): another extension, a path with spaces, a relative path | the file exists | the file |
+| Any other absolute or `~/` path, to a file of another type (`.mp4`, `.zip`) or a folder, with or without spaces | it exists | the file in its app, the folder in the Finder (macOS `open`, `links::open_in_app`) |
 | `[label](destination)` to one of the above | as its destination | the destination, named by the label |
 | `CLA-123`, `CLAR-123`, `CLAD-123` standing alone (`linkify_refs`) | always | its Linear issue |
 | `#12345` standing alone (`linkify_refs`) | always | that pull request of the Claap repo |
@@ -19,8 +20,9 @@ Existence is the opener's own test (`side_panel::target_on_disk`), so a link
 drawn is a link that opens. A relative path is read against a base folder
 and its parents up to `$HOME`: the pane's folder in the chat
 (`links::set_base`), none elsewhere (a relative path stays text there). A
-path to a file of another type (`.rs`, `.zip`), an API route
-(`/v1/list.json` with no such file), a bare file name stay text.
+relative path to a file of another type (`src/main.rs`), an absolute path to
+nothing, an API route (`/v1/list.json` with no such file), a bare file name
+stay text.
 
 ## What an id is about
 
@@ -58,7 +60,8 @@ the floating ask card do not draw titles.
   data-path="…">` for a file). Each page's script posts a click on an `<a>`
   to Kova (`link` in the chat, `open` in the Cockpit), which calls `open`.
 - `open(href, cwd)`: what the side panel shows for a clicked link. The one
-  opener.
+  opener for the panel; a path it does not show but that exists goes to
+  `open_in_app` (the chat's `link`, the Cockpit's `open`).
 - `pieces`: for a surface that is not that HTML (a decision sheet in the
   side panel, where a link is a navigation, and the floating `kova ask`
   card, an attributed string): the text cut into plain pieces and links,
