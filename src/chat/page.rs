@@ -550,13 +550,21 @@ pub fn update_script(update: &Update) -> String {
     format!("window.kova && window.kova.update({})", serde_json::to_string(update).unwrap_or_else(|_| "{}".into()))
 }
 
+/// The user's own messages: a very light blue bubble (a subtle blue in
+/// dark), so they stand apart from the assistant's text by more than their
+/// place on the right. The text stays `--t1`. Returns (background, border).
+fn user_bubble(dark: bool) -> (&'static str, &'static str) {
+    if dark { ("#1C2A47", "#2C4373") } else { ("#EAF3FF", "#C8DCF8") }
+}
+
 /// The page, loaded once per pane the Cockpit's chat shows.
 /// The page's colours switched in place (`theme::restyle_script`): the same
 /// variables as the `:root` rule of `shell`.
 pub fn restyle_script(t: &Theme) -> String {
     let decls = format!(
-        "--bg:{};--bg2:{};--t1:{};--t2:{};--t3:{};--b2:{};--b3:{};--accent:{};--working:{};--awaiting:{};--err:{};--ok:{};",
-        t.bg, t.bg2, t.t1, t.t2, t.t3, t.b2, t.b3, t.accent, t.working, t.awaiting, t.error, t.ok
+        "--bg:{};--bg2:{};--t1:{};--t2:{};--t3:{};--b2:{};--b3:{};--accent:{};--working:{};--awaiting:{};--err:{};--ok:{};--ubg:{};--ubd:{};",
+        t.bg, t.bg2, t.t1, t.t2, t.t3, t.b2, t.b3, t.accent, t.working, t.awaiting, t.error, t.ok,
+        user_bubble(t.dark).0, user_bubble(t.dark).1
     );
     // The ask cards keep the design system's own variables, set on `#asks`.
     let asks = serde_json::to_string(&crate::cockpit::vars(!t.dark)).unwrap_or_else(|_| "\"\"".to_string());
@@ -574,7 +582,7 @@ pub fn shell(theme: &Theme, title: &str, nonce: &str) -> String {
 <title>{title}</title>
 <style>
 :root {{ color-scheme: {scheme}; --bg:{bg}; --bg2:{bg2}; --t1:{t1}; --t2:{t2}; --t3:{t3}; --b2:{b2}; --b3:{b3};
-  --accent:{accent}; --working:{working}; --awaiting:{awaiting}; --err:{error}; --ok:{ok}; }}
+  --accent:{accent}; --working:{working}; --awaiting:{awaiting}; --err:{error}; --ok:{ok}; --ubg:{ubg}; --ubd:{ubd}; }}
 * {{ box-sizing: border-box; }}
 html, body {{ margin: 0; height: 100%; background: var(--bg); color: var(--t1);
   font: 14.5px/1.6 "Inter", -apple-system, system-ui, sans-serif; }}
@@ -595,7 +603,7 @@ body {{ display: flex; flex-direction: column; overflow-x: hidden; }}
   border: 1px solid var(--b3); border-radius: 6px; padding: 3px 10px; cursor: pointer; }}
 #more.on {{ display: block; }}
 .user {{ display: flex; justify-content: flex-end; margin: 18px 0 10px; }}
-.bubble {{ max-width: 80%; background: var(--bg2); border: 1px solid var(--b3); border-radius: 14px; padding: 7px 12px;
+.bubble {{ max-width: 80%; background: var(--ubg); border: 1px solid var(--ubd); border-radius: 14px; padding: 7px 12px;
   white-space: pre-wrap; overflow-wrap: anywhere; }}
 .asst {{ margin: 8px 0; min-width: 0; color: var(--t1); overflow-wrap: anywhere; }}
 .asst p {{ margin: .5em 0; }} .asst ul, .asst ol {{ margin: .4em 0; padding-left: 1.4em; }}
@@ -1087,6 +1095,8 @@ a.path {{ color: var(--accent); text-decoration: none; }} a.path:hover, .bubble 
         awaiting = t.awaiting,
         error = t.error,
         ok = t.ok,
+        ubg = user_bubble(t.dark).0,
+        ubd = user_bubble(t.dark).1,
     )
 }
 
