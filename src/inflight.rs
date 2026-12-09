@@ -691,7 +691,7 @@ fn dropped_words(t: &Task) -> String {
     }
 }
 
-/// Who it waits on: `Sam : la config` is `Thomas`.
+/// Who it waits on: `Sam : la config` is `Sam`.
 fn waits_on_who(t: &Task) -> String {
     let w = t.waiting_on.split(" : ").next().unwrap_or("").trim();
     if w.is_empty() { "un autre".to_string() } else { one_line(w, 40) }
