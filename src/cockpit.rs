@@ -62,26 +62,37 @@ impl Filter {
     }
 }
 
-/// What the list shows: the second filter, next to the scope's
-/// (`docs/cockpit.md` § Filtres). `À moi` is what waits on the user, `En
-/// cours` what the agents do for them (`crate::inflight`). A new filter is a
-/// variant and a line in `SHOWS`.
+/// The list's tab, Claap's own Cockpit tabs (Robin, 09/12/2026: « les mêmes
+/// onglets que ce que j'ai montré, qu'on utilise dans Claap »), exactly
+/// these four in this order (`docs/cockpit.md` § Onglets). The task states
+/// come from the queue (`attn inflight --json`, `crate::inflight`), never
+/// from what a session says of itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Show {
+    /// The user's cards, then what the agents have to start.
     #[default]
-    Mine,
-    /// Only what is still moving: clicks not done, agents at work.
-    InFlight,
-    /// The clicks done or withdrawn in the last 24 h.
+    ToDo,
+    /// What an agent works on now, what waits on someone else, the clicks
+    /// not over.
+    Active,
+    /// What has a date: snoozes, dated waits, one-shot routines.
+    Scheduled,
+    /// Done or dropped in the last 7 days, with proof or reason.
     Done,
 }
 
-/// Every filter, in the order the page shows them: (value, word, label).
-pub const SHOWS: [(Show, &str, &str); 3] =
-    [(Show::Mine, "mine", "\u{c0} moi"), (Show::InFlight, "inflight", "En cours"), (Show::Done, "done", "Fait (24 h)")];
+/// The tabs, in the order the page shows them: (value, word, label).
+pub const SHOWS: [(Show, &str, &str); 4] =
+    [(Show::ToDo, "todo", "To do"), (Show::Active, "active", "Active"), (Show::Scheduled, "scheduled", "Scheduled"), (Show::Done, "done", "Done")];
 
 impl Show {
     pub fn parse(word: &str) -> Option<Show> {
+        // The words of the filters before the tabs still land somewhere.
+        let word = match word {
+            "mine" => "todo",
+            "inflight" => "active",
+            w => w,
+        };
         SHOWS.iter().find(|(_, w, _)| *w == word).map(|(s, _, _)| *s)
     }
 }
@@ -924,14 +935,13 @@ pub struct View<'a> {
     pub record_note: String,
     /// The theme button (`theme_button`), right of Chat.
     pub theme: String,
-    /// The second filter (`Show`).
+    /// The tab (`Show`).
     pub show: Show,
-    /// The `En cours` list (`crate::inflight::list_html`), shown in place of
-    /// the cards under that filter, and what its button counts.
+    /// The tab's tasks (`crate::inflight`): under `To do`, the agents' part
+    /// after the cards; under the others, the whole list.
     pub inflight: String,
-    pub inflight_n: usize,
-    /// What `Fait (24 h)` counts.
-    pub done_n: usize,
+    /// The agents' tasks to start, added to the cards on the `To do` badge.
+    pub todo_tasks_n: usize,
     /// The label the list keeps, `None` for every card.
     pub label: Option<String>,
     /// The day's journal (what the routines did, written to a file instead
@@ -1581,12 +1591,12 @@ impl View<'_> {
 
 /// The cards the filter keeps, under their section headers.
 pub fn list_html(view: &View) -> String {
-    if view.show != Show::Mine {
+    if view.show != Show::ToDo {
         return if view.inflight.is_empty() { "<p class=\"empty\">Lecture en cours\u{2026}</p>".to_string() } else { view.inflight.clone() };
     }
     let kept: Vec<&Item> = view.items.iter().filter(|i| view.keeps(i)).collect();
     if kept.is_empty() {
-        return "<p class=\"empty\">Rien ne t'attend ici</p>".to_string();
+        return if view.inflight.is_empty() { "<p class=\"empty\">Rien ne t'attend ici</p>".to_string() } else { view.inflight.clone() };
     }
     // The first `limit` cards in the priority order; a section's count is
     // its full count.
@@ -1611,6 +1621,7 @@ pub fn list_html(view: &View) -> String {
     if left > 0 {
         out.push_str(&format!("<button type=\"button\" class=\"btn sec more\" data-more=\"1\"><span>Voir plus ({left})</span></button>"));
     }
+    out.push_str(&view.inflight);
     out
 }
 
@@ -1660,22 +1671,55 @@ pub fn head_html(view: &View) -> String {
     let (lead, tail) = subtitle(view.items);
     let tail = if tail.is_empty() { String::new() } else { format!(" \u{b7} <b>{}</b>", esc(&tail)) };
     let sort = match view.show {
-        Show::Mine => format!("{ICON_SORT}Par priorité"),
-        Show::InFlight => "En direct".to_string(),
-        Show::Done => "Dernières 24 h".to_string(),
+        Show::ToDo => format!("{ICON_SORT}Priority"),
+        Show::Active => format!("{ICON_SORT}Latest"),
+        Show::Scheduled => format!("{ICON_SORT}Date"),
+        Show::Done => format!("{ICON_SORT}Last 7 days"),
     };
     format!(
         "<div class=\"phead\"><div><div class=\"ptitle\">Cockpit</div><div class=\"psub\">{}{tail}</div></div>\
          <div class=\"hbtns\">{}<button type=\"button\" class=\"btn {}\" data-chat=\"toggle\">{ICON_CHAT}<span>Chat</span></button>{}</div></div>\
-         {}{}<div class=\"bar\">{}<span class=\"sortlbl\">{sort}</span></div>",
+         {}{}<div class=\"bar\">{}<div class=\"bar-r\">{}<span class=\"sortlbl\">{sort}</span></div></div>",
         esc(&lead),
         view.record,
         if view.chat.is_some() { "on" } else { "sec" },
         view.theme,
         view.record_note,
         view.band,
+        tabs_html(view),
         filters_html(view),
     )
+}
+
+// Feather `list`, `repeat`, `calendar`, `check-circle`: the icons of Claap's tabs.
+const ICON_TAB_TODO: &str = r#"<svg class="i" width="13" height="13" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>"#;
+const ICON_TAB_ACTIVE: &str = r#"<svg class="i" width="13" height="13" viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>"#;
+const ICON_TAB_SCHEDULED: &str = r#"<svg class="i" width="13" height="13" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>"#;
+const ICON_TAB_DONE: &str = r#"<svg class="i" width="13" height="13" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>"#;
+
+/// The four tabs as one segmented control, the chosen one raised; `To do`
+/// carries its count (the cards the filters keep plus the agents' tasks to
+/// start), as in Claap.
+pub fn tabs_html(view: &View) -> String {
+    let todo = view.items.iter().filter(|i| view.keeps(i)).count() + view.todo_tasks_n;
+    let buttons: String = SHOWS
+        .iter()
+        .map(|(show, word, label)| {
+            let icon = match show {
+                Show::ToDo => ICON_TAB_TODO,
+                Show::Active => ICON_TAB_ACTIVE,
+                Show::Scheduled => ICON_TAB_SCHEDULED,
+                Show::Done => ICON_TAB_DONE,
+            };
+            let n = if *show == Show::ToDo && todo > 0 { format!("<span class=\"c\">{todo}</span>") } else { String::new() };
+            let on = view.show == *show;
+            format!(
+                "<button type=\"button\" class=\"tab{}\" data-show=\"{word}\" aria-pressed=\"{on}\">{icon}<span>{label}</span>{n}</button>",
+                if on { " on" } else { "" }
+            )
+        })
+        .collect();
+    format!("<div class=\"seg tabs\" role=\"tablist\">{buttons}</div>")
 }
 
 // Feather `filter`, the same size and stroke as the sort icon.
@@ -1706,20 +1750,6 @@ pub fn filters_html(view: &View) -> String {
         n: count(scope),
         on: view.filter == Filter::Only(scope),
     });
-    let shows: Vec<FilterOption> = SHOWS
-        .iter()
-        .map(|(show, word, label)| FilterOption {
-            attr: "show",
-            word,
-            label: label.to_string(),
-            n: match show {
-                Show::Mine => view.items.iter().filter(|i| view.keeps(i)).count(),
-                Show::InFlight => view.inflight_n,
-                Show::Done => view.done_n,
-            },
-            on: view.show == *show,
-        })
-        .collect();
     // The labels the cards carry, the most used first; a dot of its color.
     let mut names: Vec<(&str, usize)> = Vec::new();
     for l in view.items.iter().filter(|i| view.filter.keeps(i)).filter_map(|i| i.label.as_ref()) {
@@ -1740,8 +1770,8 @@ pub fn filters_html(view: &View) -> String {
         .map(|(l, n)| FilterOption { attr: "label", word: l, label: l.to_string(), n: *n, on: view.label.as_deref() == Some(*l) })
         .collect();
     // The default of each dimension: what removing its chip puts back.
-    let groups: [(&str, &str, &str, &[FilterOption]); 3] =
-        [("Espace", "filter", "all", &space[..]), ("Vue", "show", "mine", &shows[..]), ("Label", "label", "all", &labels[..])];
+    // The tabs are the view: the menu keeps the space and the label.
+    let groups: [(&str, &str, &str, &[FilterOption]); 2] = [("Espace", "filter", "all", &space[..]), ("Label", "label", "all", &labels[..])];
     let mut chips = String::new();
     let mut menu = String::new();
     for (name, attr, default, options) in groups {
@@ -2053,6 +2083,11 @@ body.chat-on .inner{max-width:none;margin:0 32px;padding-left:0;padding-right:0}
 .seg button{height:26px;padding:0 14px;border-radius:6px;font-size:12px;font-weight:500;color:var(--t3);display:flex;align-items:center;gap:6px}
 .seg button.on{background:var(--hover);color:var(--t1)}
 .seg .c{font-size:11px;color:var(--t3);font-weight:400}
+.seg.tabs{background:var(--bg-elev);padding:3px}
+.seg.tabs button{height:28px;padding:0 10px;font-size:13px;color:var(--t2)}
+.seg.tabs button.on{background:var(--bg1);color:var(--t1);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.seg.tabs button .i{stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.bar-r{display:flex;align-items:center;gap:10px}
 .sortlbl{font-size:12px;color:var(--t3);display:flex;align-items:center;gap:5px}
 .sec-h{display:flex;align-items:center;gap:8px;height:24px;margin:12px 0 6px;font-size:12px;font-weight:600;color:var(--t2)}
 .sec-h .d{width:8px;height:8px;border-radius:50%}
@@ -2110,6 +2145,12 @@ body.chat-on .inner{max-width:none;margin:0 32px;padding-left:0;padding-right:0}
 details.tks>summary{cursor:pointer;list-style:none}details.tks>summary::-webkit-details-marker{display:none}
 details.tks>summary::after{content:"Afficher";font-weight:400;color:var(--accent);margin-left:6px}details.tks[open]>summary::after{content:"Masquer"}
 .fold{font-size:12px;color:var(--t3);padding:9px 16px;border-top:1px solid var(--b3)}
+details.tkr{border-top:1px solid var(--b3)}.box>details.tkr:first-child{border-top:0}details.tkr>summary.tk{border-top:0;cursor:pointer;list-style:none}
+details.tkr>summary::-webkit-details-marker{display:none}details.tkr[open]>summary.tk{padding-bottom:4px}
+.tkx{padding:0 14px 10px 16px;font-size:12px;line-height:18px;color:var(--t2);display:flex;flex-direction:column;gap:3px}
+.tkx b{font-weight:500;color:var(--t2)}.tkx .dim{color:var(--t3)}.tkx a{color:var(--accent);text-decoration:none}
+.tkx .lbl{font-size:11px;color:var(--t3);margin-top:2px}.tkx ul.stp{margin:0;padding:0;list-style:none}
+.tk .w.en_cours{color:var(--info-dot)}.tk .res .warn,.tk .res .warn b{color:var(--warn-dot)}.tk .when{font-variant-numeric:tabular-nums;color:var(--t2);font-weight:600;margin-right:4px}
 .box .fold:first-child{border-top:0}
 .draft{margin-top:10px;background:var(--bg-input);border:1px solid var(--b2);border-radius:6px}
 .draft:focus-within{border-color:var(--accent)}
@@ -3031,7 +3072,7 @@ mod tests {
         let view = |label: Option<&str>| View {
             items: &items, filter: Filter::All, chat: None, can_act: true, can_close: true, can_snooze: true,
             limit: PAGE_SIZE, now: 100, band: String::new(), record: String::new(), record_note: String::new(),
-            theme: String::new(), show: Show::Mine, inflight: String::new(), inflight_n: 0, done_n: 0, journal: None,
+            theme: String::new(), show: Show::ToDo, inflight: String::new(), todo_tasks_n: 0, journal: None,
             label: label.map(str::to_string),
         };
         let all = list_html(&view(None));
@@ -3180,8 +3221,8 @@ mod tests {
         let items: Vec<Item> = Vec::new();
         let view = |journal: Option<&str>| View {
             items: &items, filter: Filter::All, chat: None, can_act: true, can_close: true, can_snooze: true, limit: PAGE_SIZE, now: 10,
-            band: String::new(), record: String::new(), record_note: String::new(), theme: String::new(), show: Show::Mine,
-            inflight: String::new(), inflight_n: 0, done_n: 0, journal: journal.map(str::to_string), label: None,
+            band: String::new(), record: String::new(), record_note: String::new(), theme: String::new(), show: Show::ToDo,
+            inflight: String::new(), todo_tasks_n: 0, journal: journal.map(str::to_string), label: None,
         };
         let (_, list, _) = parts(&view(Some("~/state/recap-2026-11-10.md")));
         assert!(list.ends_with(r##"<div class="jr"><a href="#" class="path" data-path="~/state/recap-2026-11-10.md">Journal du jour</a></div>"##), "{list}");
@@ -3204,7 +3245,7 @@ mod tests {
     fn the_list_shows_ten_cards_then_voir_plus() {
         let items: Vec<Item> =
             (0..23).map(|i| from_attention(&entry(&format!("a-{i}"), Level::Now, Some(if i < 4 { 1 } else { 2 }), i), None, false).unwrap()).collect();
-        let view = |limit| View { items: &items, filter: Filter::All, chat: None, can_act: true, can_close: true, can_snooze: true, limit, now: 100, band: String::new(), record: String::new(), record_note: String::new(), theme: String::new(), show: Show::Mine, inflight: String::new(), inflight_n: 0, done_n: 0, journal: None, label: None };
+        let view = |limit| View { items: &items, filter: Filter::All, chat: None, can_act: true, can_close: true, can_snooze: true, limit, now: 100, band: String::new(), record: String::new(), record_note: String::new(), theme: String::new(), show: Show::ToDo, inflight: String::new(), todo_tasks_n: 0, journal: None, label: None };
         let html = list_html(&view(PAGE_SIZE));
         assert_eq!(html.matches("<article").count(), 10);
         assert!(html.contains("data-more=\"1\"><span>Voir plus (13)</span>"));
@@ -3460,7 +3501,7 @@ mod tests {
             from_attention(&entry("a-1", Level::Now, None, 1), None, false).unwrap(),
             from_attention(&perso, None, false).unwrap(),
         ];
-        let view = |filter| View { items: &items, filter, chat: None, can_act: true, can_close: true, can_snooze: true, limit: PAGE_SIZE, now: 100, band: String::new(), record: String::new(), record_note: String::new(), theme: String::new(), show: Show::Mine, inflight: String::new(), inflight_n: 0, done_n: 0, journal: None, label: None };
+        let view = |filter| View { items: &items, filter, chat: None, can_act: true, can_close: true, can_snooze: true, limit: PAGE_SIZE, now: 100, band: String::new(), record: String::new(), record_note: String::new(), theme: String::new(), show: Show::ToDo, inflight: String::new(), todo_tasks_n: 0, journal: None, label: None };
         assert!(list_html(&view(Filter::All)).contains("attention:a-1"));
         let only = list_html(&view(Filter::Only(Scope::Perso)));
         assert!(only.contains("attention:a-2") && !only.contains("attention:a-1"));
@@ -3481,33 +3522,42 @@ mod tests {
         let view = |filter, show, inflight: &str| View {
             items: &items, filter, chat: None, can_act: true, can_close: true, can_snooze: true,
             limit: PAGE_SIZE, now: 100, band: String::new(), record: String::new(), record_note: String::new(),
-            theme: String::new(), show, inflight: inflight.to_string(), inflight_n: 4, done_n: 7, journal: None, label: None,
+            theme: String::new(), show, inflight: inflight.to_string(), todo_tasks_n: 4, journal: None, label: None,
         };
-        // Default: no chip, one `Filtrer` control, the sort label on the right.
-        let head = head_html(&view(Filter::All, Show::Mine, ""));
+        // Default: the four tabs of Claap's Cockpit, To do on and counted
+        // (2 cards + 4 agent tasks), one `Filtrer` control, the sort label.
+        let head = head_html(&view(Filter::All, Show::ToDo, ""));
+        let tabs = head.split("role=\"tablist\">").nth(1).unwrap();
+        let words: Vec<&str> = ["data-show=\"todo\"", "data-show=\"active\"", "data-show=\"scheduled\"", "data-show=\"done\""].to_vec();
+        let mut at = 0;
+        for w in &words {
+            at += tabs[at..].find(w).unwrap_or_else(|| panic!("{w} missing or out of order: {head}"));
+        }
+        assert_eq!(head.matches("data-show=").count(), 4, "exactly four tabs, no other: {head}");
+        assert!(head.contains("class=\"tab on\" data-show=\"todo\" aria-pressed=\"true\">") && head.contains("<span>To do</span><span class=\"c\">6</span>"), "{head}");
+        assert!(head.contains("<span>Active</span></button>") && head.contains("<span>Scheduled</span></button>") && head.contains("<span>Done</span></button>"), "only To do has a count: {head}");
         assert!(head.contains("<div class=\"filters\"><button type=\"button\" class=\"flt\" data-fopen=\"1\">"), "{head}");
-        assert!(head.contains("<span>Filtrer</span>") && !head.contains("class=\"chip\"") && head.contains("Par priorité"));
-        assert!(!head.contains("class=\"seg\""), "no more segmented toggles");
-        // The menu: every dimension, its values and counts, nothing chosen.
+        assert!(head.contains("<span>Filtrer</span>") && !head.contains("class=\"chip\"") && head.contains("Priority"));
+        // The menu: space and label, the view is the tabs.
         let src = head.split("<div id=\"fmsrc\" hidden>").nth(1).unwrap();
         assert!(src.starts_with("<div class=\"fm-h\">Espace</div>"), "{src}");
         assert!(src.contains("data-filter=\"pro\"><span class=\"ok\">") && src.contains("<span>Claap</span><span class=\"c\">1</span>"));
-        assert!(src.contains("<div class=\"fm-h\">Vue</div>"));
-        assert!(src.contains("<button type=\"button\" class=\"fm-o on\" data-show=\"mine\">"), "À moi is the default, picked again it stays");
-        assert!(src.contains("data-show=\"inflight\"><span class=\"ok\">") && src.contains("<span>En cours</span><span class=\"c\">4</span>"));
-        assert!(src.contains("data-show=\"done\"><span class=\"ok\">") && src.contains("<span>Fait (24 h)</span><span class=\"c\">7</span>"));
-        assert!(list_html(&view(Filter::All, Show::Mine, "")).contains("attention:a-1"));
-        // Two filters chosen: two chips with their cross, the control turns into `+`.
-        let flight = view(Filter::Only(Scope::Pro), Show::InFlight, "<div class=\"clk\">X</div>");
+        assert!(!src.contains("Vue") && !src.contains("data-show"), "{src}");
+        // To do: the cards, then the agents' tasks after them.
+        let todo = list_html(&view(Filter::All, Show::ToDo, "<div class=\"tk\">T</div>"));
+        assert!(todo.contains("attention:a-1") && todo.ends_with("<div class=\"tk\">T</div>"), "{todo}");
+        // A space chosen: a chip with its cross, the control turns into `+`; Active shows its list.
+        let flight = view(Filter::Only(Scope::Pro), Show::Active, "<div class=\"clk\">X</div>");
         let head = head_html(&flight);
         assert!(head.contains("<span class=\"ck\">Espace :</span> Claap</button>"), "{head}");
-        assert!(head.contains("<span class=\"ck\">Vue :</span> En cours</button>"));
-        assert!(head.contains("class=\"cx\" data-filter=\"all\"") && head.contains("class=\"cx\" data-show=\"mine\""));
+        assert!(head.contains("class=\"cx\" data-filter=\"all\"") && head.contains("class=\"tab on\" data-show=\"active\""));
         assert!(head.contains("title=\"Ajouter un filtre\"") && !head.contains("<span>Filtrer</span>"));
-        assert!(head.contains("En direct"));
+        assert!(head.contains("Latest") && head.contains("<span>To do</span><span class=\"c\">5</span>"), "the badge follows the space: {head}");
         assert_eq!(list_html(&flight), "<div class=\"clk\">X</div>");
-        assert!(list_html(&view(Filter::All, Show::InFlight, "")).contains("Lecture en cours"));
-        assert_eq!(Show::parse("inflight"), Some(Show::InFlight));
+        assert!(list_html(&view(Filter::All, Show::Active, "")).contains("Lecture en cours"));
+        assert_eq!(Show::parse("inflight"), Some(Show::Active));
+        assert_eq!(Show::parse("mine"), Some(Show::ToDo));
+        assert_eq!(Show::parse("scheduled"), Some(Show::Scheduled));
         assert_eq!(Show::parse("done"), Some(Show::Done));
         assert_eq!(list_html(&view(Filter::All, Show::Done, "<div class=\"clk\">D</div>")), "<div class=\"clk\">D</div>");
         assert_eq!(Show::parse("x"), None);
@@ -3524,13 +3574,13 @@ mod tests {
             from_need(&need(NeedKind::Permission, "pane:1", 1), false).unwrap(),
             from_attention(&entry("a-1", Level::Point, None, 1), None, false).unwrap(),
         ];
-        let html = list_html(&View { items: &items, filter: Filter::All, chat: None, can_act: true, can_close: true, can_snooze: true, limit: PAGE_SIZE, now: 100, band: String::new(), record: String::new(), record_note: String::new(), theme: String::new(), show: Show::Mine, inflight: String::new(), inflight_n: 0, done_n: 0, journal: None, label: None });
+        let html = list_html(&View { items: &items, filter: Filter::All, chat: None, can_act: true, can_close: true, can_snooze: true, limit: PAGE_SIZE, now: 100, band: String::new(), record: String::new(), record_note: String::new(), theme: String::new(), show: Show::ToDo, inflight: String::new(), todo_tasks_n: 0, journal: None, label: None });
         assert!(html.contains("Urgent <span class=\"k\">1</span>"));
         assert!(html.contains("Cette semaine <span class=\"k\">1</span>"));
         assert!(!html.contains("Aujourd'hui"));
         assert_eq!(subtitle(&items), ("2 actions pour toi".to_string(), "1 urgente".to_string()));
         assert_eq!(subtitle(&[]).0, "Aucune action pour toi");
-        assert!(list_html(&View { items: &[], filter: Filter::All, chat: None, can_act: true, can_close: true, can_snooze: true, limit: PAGE_SIZE, now: 0, band: String::new(), record: String::new(), record_note: String::new(), theme: String::new(), show: Show::Mine, inflight: String::new(), inflight_n: 0, done_n: 0, journal: None, label: None }).contains("Rien ne t'attend"));
+        assert!(list_html(&View { items: &[], filter: Filter::All, chat: None, can_act: true, can_close: true, can_snooze: true, limit: PAGE_SIZE, now: 0, band: String::new(), record: String::new(), record_note: String::new(), theme: String::new(), show: Show::ToDo, inflight: String::new(), todo_tasks_n: 0, journal: None, label: None }).contains("Rien ne t'attend"));
     }
 
     #[test]
@@ -3707,7 +3757,7 @@ mod tests {
             limit: PAGE_SIZE, now: 0, band: band.to_string(), record: "<button data-rec=\"start\">R</button>".into(),
             record_note: "<div class=\"recn\">N</div>".into(),
             theme: theme_button(crate::theme::ThemeMode::Dark, "cmd+option+l"),
-            show: Show::Mine, inflight: String::new(), inflight_n: 0, done_n: 0, journal: None, label: None,
+            show: Show::ToDo, inflight: String::new(), todo_tasks_n: 0, journal: None, label: None,
         };
         let head = head_html(&view("<div class=\"cu\">B</div>"));
         let (title, band, bar) = (head.find("ptitle").unwrap(), head.find("class=\"cu\"").unwrap(), head.find("class=\"bar\"").unwrap());

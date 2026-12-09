@@ -58,7 +58,7 @@ reason on stderr, nothing written).
 
 | Page | Reads | Writes |
 |---|---|---|
-| `cockpit` | what the `[attention]` commands print, saved to files: the queue (`command`, e.g. `attn list --open --json --scope all`), the clicks in flight (`inflight_command`), the catch-up (`catchup_command`); `--panes` is `[["session name", working], ...]` | `default.html` (the cards), `menu.html` (the filter menu open), `chips.html` (one space, En cours), `en-cours.html`, `fait.html`, and `card.html` (the card `--open` names, opened with its detail). With `--catchup`, the band is on every page, unfolded, every project opened. `--filed` shows a card as its receipt, the gesture just filed with the text that left with it; `--state` shows a card as a click left it (handed to the agent, recorded, running, failed with its reason); `--ask` adds a waiting `kova ask` (a sheet or a question) from its file of the board's store (`~/.config/kova/ask/questions/<id>.json`); a state that starts with `envoi par le code` is the line of a send by the command itself |
+| `cockpit` | what the `[attention]` commands print, saved to files: the queue (`command`, e.g. `attn list --open --json --scope all`), the clicks in flight (`inflight_command`), the catch-up (`catchup_command`); `--panes` is `[["session name", working], ...]` | `default.html` (the cards), `menu.html` (the filter menu open), `chips.html` (one space, Active), `active.html`, `scheduled.html`, `done.html`, and `card.html` (the card `--open` names, opened with its detail). With `--catchup`, the band is on every page, unfolded, every project opened. `--filed` shows a card as its receipt, the gesture just filed with the text that left with it; `--state` shows a card as a click left it (handed to the agent, recorded, running, failed with its reason); `--ask` adds a waiting `kova ask` (a sheet or a question) from its file of the board's store (`~/.config/kova/ask/questions/<id>.json`); a state that starts with `envoi par le code` is the line of a send by the command itself |
 | `chat` | a Claude transcript, read as the chat reads it (the window from the end, widened until it holds the exchanges shown) | the thread. `--markers` is `[chat] rewrite_markers`, `--base` the folder relative paths are read against, `--unfold` opens the `Version précédente` rows. Prints what it read; exit 1 when a text the assistant wrote in the exchanges shown is not on the page |
 | `sheet` | a decision sheet file (`kova ask --decisions`) | the sheet as the side panel shows it, unanswered |
 | `question` | a long `kova ask` message | the question as the side panel shows it |
@@ -80,8 +80,8 @@ height that holds what must be seen.
 ```sh
 kova render cockpit --list list.json --inflight inflight.json --out before/   # on main
 kova render cockpit --list list.json --inflight inflight.json --out after/    # on the branch
-scripts/render-shot.sh before/en-cours.html before.png
-scripts/render-shot.sh after/en-cours.html after.png
+scripts/render-shot.sh before/active.html before.png
+scripts/render-shot.sh after/active.html after.png
 ```
 
 Same data both times: save the JSON once. From a worktree whose build is

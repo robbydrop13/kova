@@ -36,6 +36,46 @@ pub struct InFlight {
     /// last 24 h. `None` when the queue does not give them (an older one,
     /// or its legacy reading): `En cours` then shows as before.
     pub tasks: Option<Vec<Task>>,
+    /// What has a date (`Scheduled`): snoozed cards, waits until a date,
+    /// one-shot local routines, by date. Empty from an older queue.
+    pub scheduled: Vec<Scheduled>,
+}
+
+/// Who works on a task now: a live agent run launched on its message or
+/// click (`by` the chief, `desc` the launch's description), or a dedicated
+/// session at work that owns it. Measured by the queue, never declared.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    pub run: String,
+    pub desc: String,
+    pub by: String,
+    pub session: String,
+    pub since: u64,
+}
+
+/// A checkable step of a task (a PR opened, a ticket created, a card
+/// posted), as the hook recorded it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskStep {
+    pub at: u64,
+    /// `pr`, `ticket`, `card`.
+    pub kind: String,
+    pub reference: String,
+    pub title: String,
+}
+
+/// One dated thing of the `Scheduled` tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scheduled {
+    /// `snooze`, `wait`, `routine`.
+    pub kind: String,
+    pub at: u64,
+    pub scope: Scope,
+    pub title: String,
+    pub who: String,
+    pub task_id: String,
+    pub card_id: String,
+    pub overdue: bool,
 }
 
 /// Where a task stands: the queue's five states.
@@ -54,9 +94,6 @@ pub enum TaskState {
 }
 
 impl TaskState {
-    /// The five, in the order `En cours` shows them.
-    pub const ALL: [TaskState; 5] = [TaskState::ToDo, TaskState::WaitsUser, TaskState::WaitsOther, TaskState::Done, TaskState::Dropped];
-
     fn parse(word: &str) -> Option<TaskState> {
         match word {
             "a_faire" => Some(TaskState::ToDo),
@@ -118,6 +155,21 @@ pub struct Task {
     pub hidden: bool,
     /// Epoch seconds of its last change; 0 when unknown.
     pub updated: u64,
+    /// Epoch seconds of its creation; 0 when unknown.
+    pub created: u64,
+    /// `a_faire` and held by a live run or a working dedicated session.
+    pub active: bool,
+    pub held_by: Vec<Held>,
+    /// The last steps (five at most), oldest first, and how many in all.
+    pub steps: Vec<TaskStep>,
+    pub step_count: usize,
+    /// Its runs are all over and it has no proof: their end status
+    /// (`completed`, `failed`, `killed`, `stale`). Empty otherwise.
+    pub run_over: String,
+    /// A wait with a date (`attn task wait --until`): it shows in `Scheduled`.
+    pub until: u64,
+    pub consigne_id: String,
+    pub card_id: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -223,6 +275,8 @@ struct RawInFlight {
     waiting_others: usize,
     #[serde(default)]
     tasks: Option<Vec<Value>>,
+    #[serde(default)]
+    scheduled: Option<Vec<Value>>,
 }
 
 #[derive(Deserialize)]
@@ -253,6 +307,30 @@ struct RawTask {
     updated_at: Option<String>,
     #[serde(default)]
     created_at: Option<String>,
+    #[serde(default)]
+    en_cours: Option<bool>,
+    #[serde(default)]
+    held_by: Option<Vec<Value>>,
+    #[serde(default)]
+    steps: Option<Vec<Value>>,
+    #[serde(default)]
+    step_count: Option<usize>,
+    #[serde(default)]
+    run_over: Option<Value>,
+    #[serde(default)]
+    until: Option<String>,
+    #[serde(default)]
+    consigne_id: Option<String>,
+    #[serde(default)]
+    card_id: Option<String>,
+}
+
+fn s_of(v: &Value, k: &str) -> String {
+    v.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string()
+}
+
+fn at_of(v: &Value, k: &str) -> u64 {
+    v.get(k).and_then(Value::as_str).and_then(crate::attention::epoch_of).unwrap_or(0)
 }
 
 #[derive(Deserialize)]
@@ -373,13 +451,49 @@ pub fn parse(text: &str) -> Option<InFlight> {
                         0 => epoch(&t.created_at),
                         at => at,
                     },
+                    created: epoch(&t.created_at),
+                    active: t.en_cours == Some(true),
+                    held_by: t
+                        .held_by
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|h| Held { run: s_of(h, "run"), desc: s_of(h, "desc"), by: s_of(h, "by"), session: s_of(h, "session"), since: at_of(h, "since") })
+                        .collect(),
+                    steps: t
+                        .steps
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|x| TaskStep { at: at_of(x, "ts"), kind: s_of(x, "kind"), reference: s_of(x, "ref"), title: s_of(x, "title") })
+                        .filter(|x| !x.reference.is_empty())
+                        .collect(),
+                    step_count: t.step_count.unwrap_or(0),
+                    run_over: t.run_over.as_ref().map(|v| s_of(v, "status")).unwrap_or_default(),
+                    until: epoch(&t.until),
+                    consigne_id: text(t.consigne_id),
+                    card_id: text(t.card_id),
                     title,
                 })
                 .filter(|t| !t.title.is_empty())
             })
             .collect()
     });
-    Some(InFlight { clicks, agents, waiting_others: raw.waiting_others, tasks })
+    let scheduled = raw
+        .scheduled
+        .unwrap_or_default()
+        .iter()
+        .map(|v| Scheduled {
+            kind: s_of(v, "kind"),
+            at: at_of(v, "at"),
+            scope: if s_of(v, "scope") == "perso" { Scope::Perso } else { Scope::Pro },
+            title: s_of(v, "title"),
+            who: s_of(v, "who"),
+            task_id: s_of(v, "task_id"),
+            card_id: s_of(v, "card_id"),
+            overdue: v.get("overdue").and_then(Value::as_bool).unwrap_or(false),
+        })
+        .filter(|x| x.at > 0 && !(x.title.is_empty() && x.who.is_empty()))
+        .collect();
+    Some(InFlight { clicks, agents, waiting_others: raw.waiting_others, tasks, scheduled })
 }
 
 // ---------------------------------------------------------------
@@ -419,63 +533,30 @@ fn kept<'a>(data: &'a InFlight, scope: Option<Scope>, done: bool, now: u64) -> V
     data.clicks.iter().filter(|c| scope.is_none_or(|s| c.scope == s) && finished(c, now) == done).collect()
 }
 
-/// What `En cours` counts: the clicks not over yet and the agents at work.
-pub fn count(data: &InFlight, scope: Option<Scope>, panes: &[Pane], now: u64) -> usize {
-    // With tasks: the open ones, each once (a click's card is a task too).
-    if let Some(tasks) = &data.tasks {
-        return tasks.iter().filter(|t| t.state.open() && scope.is_none_or(|s| t.scope == s)).count();
-    }
-    kept(data, scope, false, now).len() + agents(data, panes, now).0.len()
-}
-
-/// What `Fait (24 h)` counts.
-pub fn done_count(data: &InFlight, scope: Option<Scope>, now: u64) -> usize {
-    kept(data, scope, true, now).len()
-}
-
 /// A session a Kova pane holds: its name, and whether the pane works now.
 pub type Pane = (String, bool);
 
-/// A `working` status a session wrote longer ago than this, with no pane in
-/// Kova to vouch for it, is stale.
-pub const STATUS_FRESH_SECS: u64 = 1800;
-
-/// A session `En cours` lists.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Live<'a> {
-    pub name: &'a str,
-    pub doing: &'a str,
-    pub consignes: &'a [String],
+/// The tasks of one side, or of both.
+fn tasks_of<'a>(data: &'a InFlight, scope: Option<Scope>) -> impl Iterator<Item = &'a Task> {
+    data.tasks.iter().flatten().filter(move |t| scope.is_none_or(|s| t.scope == s))
 }
 
-/// The sessions at work now, and the open consignes held by the others.
-/// Liveness is read, not reported: a session in a Kova pane is at work when
-/// its pane works, whatever its last status says (Robin, 10/11/2026). A
-/// session with no pane counts on a fresh `working` status. Its status text
-/// shows only while that status says `working`; holding a consigne alone
-/// never lists a session.
-fn agents<'a>(data: &'a InFlight, panes: &'a [Pane], now: u64) -> (Vec<Live<'a>>, usize) {
-    let status = |n: &str| data.agents.iter().find(|a| a.name == n);
-    let mut out: Vec<Live> = Vec::new();
-    for (name, working) in panes {
-        if *working && !out.iter().any(|l| l.name == name) {
-            let a = status(name);
-            out.push(Live {
-                name,
-                doing: a.filter(|a| a.state == "working").map(|a| a.doing.as_str()).unwrap_or(""),
-                consignes: a.map(|a| a.consignes.as_slice()).unwrap_or(&[]),
-            });
-        }
-    }
-    for a in &data.agents {
-        let in_pane = panes.iter().any(|(n, _)| *n == a.name);
-        if !in_pane && a.state == "working" && now.saturating_sub(a.since) < STATUS_FRESH_SECS {
-            out.push(Live { name: &a.name, doing: &a.doing, consignes: &a.consignes });
-        }
-    }
-    out.sort_by(|x, y| x.name.cmp(y.name));
-    let idle = data.agents.iter().filter(|a| !out.iter().any(|l| l.name == a.name)).map(|a| a.consignes.len()).sum();
-    (out, idle)
+/// `To do`, the agents' part: to do and nobody on it (no live run, no
+/// working dedicated session), the cards the user must act on aside.
+fn to_do(t: &Task) -> bool {
+    t.state == TaskState::ToDo && !t.active
+}
+
+/// `Active`: held now, or waiting on someone else with no date (a wait
+/// with a date is in `Scheduled`).
+fn active(t: &Task) -> bool {
+    t.active || (t.state == TaskState::WaitsOther && t.until == 0)
+}
+
+/// How many tasks the agents have to start: added to the cards on the
+/// `To do` badge.
+pub fn todo_count(data: &InFlight, scope: Option<Scope>) -> usize {
+    tasks_of(data, scope).filter(|t| to_do(t)).count()
 }
 
 /// What the page calls a button.
@@ -591,35 +672,6 @@ fn click_html(c: &Click, now: u64, clock: &dyn Fn(u64) -> String) -> String {
     )
 }
 
-fn agent_html(a: &Live) -> String {
-    let consignes = match a.consignes.len() {
-        0 => String::new(),
-        n => format!(
-            "<div class=\"k\"><b>{}</b> {}</div>",
-            if n == 1 { "1 consigne :".to_string() } else { format!("{n} consignes, dont :") },
-            linked(&one_line(&a.consignes[0], 160))
-        ),
-    };
-    let doing = if a.doing.trim().is_empty() { String::new() } else { format!("<div>{}</div>", linked(&one_line(a.doing, 160))) };
-    format!(
-        "<div class=\"ag\"><div class=\"p\"><i style=\"background:var(--info-dot)\"></i><span>{}</span></div><div>{doing}{consignes}</div><span class=\"m\">au travail</span></div>",
-        esc(a.name)
-    )
-}
-
-/// The `Fait (24 h)` list: the clicks over, the latest first.
-pub fn done_html(data: &InFlight, scope: Option<Scope>, now: u64, clock: &dyn Fn(u64) -> String) -> String {
-    let clicks = kept(data, scope, true, now);
-    if clicks.is_empty() {
-        return "<p class=\"empty\">Rien de fait ces dernières 24 h</p>".to_string();
-    }
-    let mut out = format!("<div class=\"sec-h\"><span class=\"d ok\"></span>Fait <span class=\"k\">{}</span></div>", clicks.len());
-    for c in clicks {
-        out.push_str(&click_html(c, now, clock));
-    }
-    out
-}
-
 /// Why a task was dropped, in words: the queue's reason, then its `why`.
 fn dropped_words(t: &Task) -> String {
     let reason = match t.reason.as_str() {
@@ -639,101 +691,227 @@ fn dropped_words(t: &Task) -> String {
     }
 }
 
-/// One task: its title, who has to act, its state in words and what the
-/// state has to say (the next action, who it waits on, the proof, why it was
-/// dropped).
-fn task_html(t: &Task, now: u64) -> String {
-    let detail = match t.state {
-        TaskState::ToDo if !t.next.is_empty() => format!("<b>Prochaine action :</b> {}", linked(&one_line(&t.next, 220))),
-        TaskState::WaitsUser | TaskState::WaitsOther if !t.waiting_on.is_empty() => linked(&one_line(&t.waiting_on, 220)),
-        TaskState::Done if !t.proof.is_empty() => format!("<b>Preuve :</b> {}", linked(&one_line(&t.proof, 220))),
-        TaskState::Done => "<b>Preuve :</b> aucune".to_string(),
-        TaskState::Dropped => {
-            let words = dropped_words(t);
-            if words.is_empty() { String::new() } else { format!("<b>Raison :</b> {}", linked(&one_line(&words, 220))) }
-        }
+/// Who it waits on: `Thomas : la config` is `Thomas`.
+fn waits_on_who(t: &Task) -> String {
+    let w = t.waiting_on.split(" : ").next().unwrap_or("").trim();
+    if w.is_empty() { "un autre".to_string() } else { one_line(w, 40) }
+}
+
+/// The state in words (never a color alone): `En cours`, `À faire`,
+/// `Attend Thomas`, `Fait`, `Abandonné`.
+fn state_word(t: &Task) -> (String, &'static str) {
+    if t.active {
+        return ("En cours".to_string(), "en_cours");
+    }
+    match t.state {
+        TaskState::WaitsOther => (format!("Attend {}", waits_on_who(t)), "attend_autre"),
+        s => (s.word().to_string(), s.key().0),
+    }
+}
+
+/// `claap-agent › Ticket+mocks+dev`, or the session holding it.
+fn holder(h: &Held, owner: &str) -> String {
+    if !h.session.is_empty() {
+        return h.session.clone();
+    }
+    let by = if h.by.is_empty() { owner } else { &h.by };
+    let what = if h.desc.is_empty() { &h.run } else { &h.desc };
+    format!("{by} \u{203a} {}", one_line(what, 60))
+}
+
+fn step_word(kind: &str) -> &'static str {
+    match kind {
+        "pr" => "PR",
+        "ticket" => "Ticket",
+        "card" => "Carte",
+        _ => "\u{c9}tape",
+    }
+}
+
+/// One task, folded: title, who holds it (or owns it), the state in words,
+/// a flag when its agent ended with nothing proven, its age and its step
+/// count. Open: its last steps with time and link, its proof, next action
+/// or wait, when it was asked, its id.
+fn task_row(t: &Task, now: u64, clock: &dyn Fn(u64) -> String) -> String {
+    let (word, key) = state_word(t);
+    let who = if t.active && !t.held_by.is_empty() {
+        t.held_by.iter().map(|h| holder(h, &t.owner)).collect::<Vec<_>>().join(", ")
+    } else {
+        t.owner.clone()
+    };
+    let who = if who.is_empty() { String::new() } else { format!("<span class=\"tag\"><i></i>{}</span>", esc(&who)) };
+    let flag = match t.run_over.as_str() {
+        "" => String::new(),
+        "failed" | "killed" => "<span class=\"warn\"><b>Agent en \u{e9}chec</b>, rien de prouv\u{e9}</span>".to_string(),
+        _ if t.state == TaskState::ToDo => "<span class=\"warn\"><b>Travail fini sans preuve</b></span>".to_string(),
         _ => String::new(),
     };
-    let put_away = if t.hidden { "<span class=\"dim\">carte rangée, attend sa preuve</span>" } else { "" };
-    let owner = if t.owner.is_empty() { String::new() } else { format!("<span class=\"tag\"><i></i>{}</span>", esc(&t.owner)) };
-    let age = crate::cockpit::age(t.updated, now);
+    let since = if t.active { t.held_by.iter().map(|h| h.since).filter(|s| *s > 0).min().unwrap_or(t.created) } else { t.updated };
+    let age = crate::cockpit::age(since, now);
     let age = if age.is_empty() { String::new() } else { format!("<span class=\"dim\">{}</span>", esc(&age)) };
+    let steps = match t.step_count.max(t.steps.len()) {
+        0 => String::new(),
+        1 => "<span class=\"dim\">1 \u{e9}tape</span>".to_string(),
+        n => format!("<span class=\"dim\">{n} \u{e9}tapes</span>"),
+    };
+    let put_away = if t.hidden { "<span class=\"dim\">carte rang\u{e9}e, attend sa preuve</span>" } else { "" };
+    // Opened.
+    let mut more = String::new();
+    if !t.steps.is_empty() {
+        let items: String = t
+            .steps
+            .iter()
+            .rev()
+            .map(|x| {
+                let title = if x.title.is_empty() { String::new() } else { format!(" {}", linked(&one_line(&x.title, 120))) };
+                format!(
+                    "<li><span class=\"dim\">{}</span> <b>{}</b> {}{title}</li>",
+                    esc(&clock(x.at)),
+                    step_word(&x.kind),
+                    linked(&x.reference)
+                )
+            })
+            .collect();
+        more.push_str(&format!("<div class=\"lbl\">Derni\u{e8}res \u{e9}tapes</div><ul class=\"stp\">{items}</ul>"));
+    }
+    let line = |label: &str, text: &str| format!("<div><b>{label} :</b> {}</div>", linked(&one_line(text, 300)));
+    match t.state {
+        TaskState::Done if !t.proof.is_empty() => more.push_str(&line("Preuve", &t.proof)),
+        TaskState::Done => more.push_str("<div><b>Preuve :</b> aucune</div>"),
+        TaskState::Dropped => {
+            let words = dropped_words(t);
+            if !words.is_empty() {
+                more.push_str(&line("Raison", &words));
+            }
+        }
+        TaskState::WaitsOther | TaskState::WaitsUser if !t.waiting_on.is_empty() => more.push_str(&line("Attend", &t.waiting_on)),
+        _ => {}
+    }
+    if !t.next.is_empty() && t.state.open() {
+        more.push_str(&line("Prochaine action", &t.next));
+    }
+    if t.active && t.held_by.len() > 1 {
+        let list: Vec<String> = t.held_by.iter().map(|h| holder(h, &t.owner)).collect();
+        more.push_str(&line("Tenue par", &list.join(", ")));
+    }
+    let id = if !t.consigne_id.is_empty() { &t.consigne_id } else { &t.card_id };
+    let asked = if t.created > 0 { format!("demand\u{e9}e \u{e0} {}", clock(t.created)) } else { String::new() };
+    more.push_str(&format!(
+        "<div class=\"dim\">{}{}{}</div>",
+        esc(&asked),
+        if asked.is_empty() || id.is_empty() { "" } else { " \u{b7} " },
+        esc(id)
+    ));
     format!(
-        "<div class=\"tk\"><div class=\"t\">{}</div><div class=\"res\">{owner}<span class=\"w {}\">{}</span>{}{put_away}{age}</div></div>",
+        "<details class=\"tkr\" data-tk=\"row:{}\"><summary class=\"tk\"><div class=\"t\">{}</div><div class=\"res\">{who}<span class=\"w {key}\">{}</span>{flag}{put_away}{age}{steps}</div></summary><div class=\"tkx\">{more}</div></details>",
+        esc(&t.id),
         linked(&one_line(&t.title, 200)),
-        t.state.key().0,
-        t.state.word(),
-        if detail.is_empty() { String::new() } else { format!("<span>{detail}</span>") },
+        esc(&word),
     )
 }
 
-/// The five sections of the tasks, in the queue's order, each with its
-/// state in words and its count; an empty one says so. The open ones are
-/// unfolded whatever their age; done and dropped (the last 24 h) are there,
-/// folded, a click away.
-fn tasks_html(tasks: &[Task], scope: Option<Scope>, now: u64) -> String {
-    let mut out = String::new();
-    for state in TaskState::ALL {
-        let rows: Vec<&Task> = tasks.iter().filter(|t| t.state == state && scope.is_none_or(|s| t.scope == s)).collect();
-        let (key, dot) = state.key();
-        let day = if state.open() { "" } else { " (24 h)" };
-        let head = format!("<span class=\"d {dot}\"></span>{}{day} <span class=\"k\">{}</span>", state.word(), rows.len());
-        let body: String = if rows.is_empty() {
-            "<div class=\"fold\">Aucune</div>".to_string()
-        } else {
-            rows.iter().map(|t| task_html(t, now)).collect()
-        };
-        if state.open() {
-            out.push_str(&format!("<div class=\"sec-h\">{head}</div><div class=\"box\">{body}</div>"));
-        } else {
-            out.push_str(&format!(
-                "<details class=\"tks\" data-tk=\"{key}\"><summary class=\"sec-h\">{head}</summary><div class=\"box\">{body}</div></details>"
-            ));
-        }
+fn section(head: &str, dot: &str, rows: &[&Task], now: u64, clock: &dyn Fn(u64) -> String) -> String {
+    if rows.is_empty() {
+        return String::new();
     }
-    out
+    let body: String = rows.iter().map(|t| task_row(t, now, clock)).collect();
+    format!("<div class=\"sec-h\"><span class=\"d {dot}\"></span>{head} <span class=\"k\">{}</span></div><div class=\"box\">{body}</div>", rows.len())
 }
 
-/// The `En cours` list. With the queue's tasks: their five states, then the
-/// user's clicks not over yet and the agents at work. Without them (an
-/// older queue): the clicks and the agents, as before. `scope` keeps one
-/// side's tasks and clicks (the agents have no side).
-pub fn list_html(data: &InFlight, scope: Option<Scope>, panes: &[Pane], now: u64, clock: &dyn Fn(u64) -> String) -> String {
+/// `To do`, after the user's cards: what the agents have to start, oldest
+/// first, a run that ended with nothing proven flagged. Empty when none.
+pub fn todo_html(data: &InFlight, scope: Option<Scope>, now: u64, clock: &dyn Fn(u64) -> String) -> String {
+    let mut rows: Vec<&Task> = tasks_of(data, scope).filter(|t| to_do(t)).collect();
+    rows.sort_by_key(|t| (t.run_over.is_empty(), t.created));
+    section("Pour les agents, personne dessus", "info", &rows, now, clock)
+}
+
+/// `Active`: the tasks an agent works on now (latest step first), those
+/// waiting on someone else, then the user's clicks not over yet.
+pub fn active_html(data: &InFlight, scope: Option<Scope>, now: u64, clock: &dyn Fn(u64) -> String) -> String {
+    let mut held: Vec<&Task> = tasks_of(data, scope).filter(|t| t.active).collect();
+    held.sort_by_key(|t| std::cmp::Reverse(t.steps.last().map(|x| x.at).unwrap_or(0).max(t.held_by.iter().map(|h| h.since).max().unwrap_or(0))));
+    let mut waits: Vec<&Task> = tasks_of(data, scope).filter(|t| !t.active && active(t)).collect();
+    waits.sort_by_key(|t| std::cmp::Reverse(t.updated));
+    let mut out = section("En cours", "info", &held, now, clock);
+    out.push_str(&section("En attente d'un autre", "gray", &waits, now, clock));
     let clicks = kept(data, scope, false, now);
-    let (listed, idle) = agents(data, panes, now);
-    if data.tasks.is_none() && clicks.is_empty() && listed.is_empty() {
-        return "<p class=\"empty\">Rien en cours pour toi</p>".to_string();
-    }
-    let mut out = String::new();
-    if let Some(tasks) = &data.tasks {
-        out.push_str(&tasks_html(tasks, scope, now));
-    }
     if !clicks.is_empty() {
-        out.push_str(&format!(
-            "<div class=\"sec-h\"><span class=\"d info\"></span>Tes clics <span class=\"k\">{}</span></div>",
-            clicks.len()
-        ));
+        out.push_str(&format!("<div class=\"sec-h\"><span class=\"d info\"></span>Tes clics <span class=\"k\">{}</span></div>", clicks.len()));
         for c in clicks {
             out.push_str(&click_html(c, now, clock));
         }
     }
-    if !listed.is_empty() {
-        out.push_str(&format!(
-            "<div class=\"sec-h\"><span class=\"d info\"></span>Agents au travail pour toi <span class=\"k\">{}</span></div><div class=\"box\">",
-            listed.len()
-        ));
-        for a in &listed {
-            out.push_str(&agent_html(a));
-        }
-        if idle > 0 {
-            out.push_str(&format!(
-                "<div class=\"fold\">{idle} consigne{} chez des sessions au repos</div>",
-                if idle > 1 { "s" } else { "" }
-            ));
-        }
-        out.push_str("</div>");
+    if out.is_empty() {
+        return "<p class=\"empty\">Rien en cours</p>".to_string();
     }
     out
+}
+
+/// `Thu 10/12 09:13` in this Mac's zone.
+fn day_time(epoch: u64, clock: &dyn Fn(u64) -> String) -> String {
+    let date = crate::catchup::local_date(epoch);
+    let mut parts = date.split('-').skip(1);
+    let (m, d) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    format!("{d}/{m} {}", clock(epoch))
+}
+
+/// `Scheduled`: what has a date, the soonest first: snoozed cards, waits
+/// until a date, one-shot routines (a follow-up, a reminder), each with
+/// the task it serves when the queue knows it.
+pub fn scheduled_html(data: &InFlight, scope: Option<Scope>, now: u64, clock: &dyn Fn(u64) -> String) -> String {
+    let mut rows: Vec<&Scheduled> = data.scheduled.iter().filter(|x| scope.is_none_or(|s| x.scope == s)).collect();
+    rows.sort_by_key(|x| x.at);
+    if rows.is_empty() {
+        return "<p class=\"empty\">Rien de pr\u{e9}vu</p>".to_string();
+    }
+    let title_of = |id: &str| tasks_of(data, None).find(|t| t.id == id).map(|t| t.title.clone());
+    let body: String = rows
+        .iter()
+        .map(|x| {
+            let kind = match x.kind.as_str() {
+                "snooze" => "Plus tard",
+                "wait" => "Attente",
+                "routine" => "Routine",
+                _ => "Date",
+            };
+            let late = if x.overdue || x.at < now { "<span class=\"warn\"><b>en retard</b></span>" } else { "" };
+            let task = match title_of(&x.task_id) {
+                Some(t) if t != x.title => format!("<span>pour : {}</span>", linked(&one_line(&t, 120))),
+                _ => String::new(),
+            };
+            let who = if x.who.is_empty() { String::new() } else { format!("<span class=\"tag\"><i></i>{}</span>", esc(&one_line(&x.who, 40))) };
+            format!(
+                "<div class=\"tk\"><div class=\"t\"><span class=\"when\">{}</span> {}</div><div class=\"res\">{who}<span class=\"w\">{kind}</span>{late}{task}</div></div>",
+                esc(&day_time(x.at, clock)),
+                linked(&one_line(if x.title.is_empty() { &x.who } else { &x.title }, 200)),
+            )
+        })
+        .collect();
+    format!("<div class=\"sec-h\"><span class=\"d info\"></span>\u{c0} venir <span class=\"k\">{}</span></div><div class=\"box\">{body}</div>", rows.len())
+}
+
+/// `Done`: the tasks done or dropped in the queue's window (7 days), the
+/// latest first, each with its proof or reason. From an older queue
+/// without tasks: the clicks over, as before.
+pub fn done_html(data: &InFlight, scope: Option<Scope>, now: u64, clock: &dyn Fn(u64) -> String) -> String {
+    if data.tasks.is_none() {
+        let clicks = kept(data, scope, true, now);
+        if clicks.is_empty() {
+            return "<p class=\"empty\">Rien de fait ces derni\u{e8}res 24 h</p>".to_string();
+        }
+        let mut out = format!("<div class=\"sec-h\"><span class=\"d ok\"></span>Fait <span class=\"k\">{}</span></div>", clicks.len());
+        for c in clicks {
+            out.push_str(&click_html(c, now, clock));
+        }
+        return out;
+    }
+    let mut done: Vec<&Task> = tasks_of(data, scope).filter(|t| t.state == TaskState::Done).collect();
+    done.sort_by_key(|t| std::cmp::Reverse(t.updated));
+    let mut dropped: Vec<&Task> = tasks_of(data, scope).filter(|t| t.state == TaskState::Dropped).collect();
+    dropped.sort_by_key(|t| std::cmp::Reverse(t.updated));
+    let out = section("Fait", "ok", &done, now, clock) + &section("Abandonn\u{e9}", "gray", &dropped, now, clock);
+    if out.is_empty() { "<p class=\"empty\">Rien de fait ces 7 derniers jours</p>".to_string() } else { out }
 }
 
 /// The sessions with open work, for the launch waker: the owners of the
@@ -896,36 +1074,15 @@ mod tests {
         let now = at("2026-11-10T15:10:00+01:00");
         let clock = |t: u64| crate::catchup::clock(t, 3600);
         // Both views together: the done click sits in `Fait (24 h)`.
-        let html = list_html(&data, None, &[], now, &clock) + &done_html(&data, None, now, &clock);
+        let html = active_html(&data, None, now, &clock) + &done_html(&data, None, now, &clock);
         assert!(html.contains("Réponse à &lt;Alex&gt;"), "{html}");
         assert!(html.contains("\u{ab} il a répondu depuis, mets à jour \u{bb}"), "{html}");
         assert!(html.contains("<span class=\"st ok\"><i></i>Fait <em>14h49</em></span>"), "{html}");
         assert!(html.contains("<b>Résultat :</b> carte mise à jour"));
         assert!(html.contains("<span class=\"st run\"><i></i>En cours</span>"));
         assert!(html.contains("class=\"clk warn\"") && html.contains("Pas encore reçu <em>8 min</em>"), "{html}");
-        let pro = list_html(&data, Some(Scope::Pro), &[], now, &clock);
+        let pro = active_html(&data, Some(Scope::Pro), now, &clock);
         assert!(!pro.contains("Montre") && pro.contains("Mail à Sam"));
-    }
-
-    #[test]
-    fn the_agents_at_work_are_the_working_panes_never_a_stale_status() {
-        let mut data = parse(SAMPLE).unwrap();
-        let now = at("2026-11-10T15:10:00+01:00");
-        let clock = |t: u64| crate::catchup::clock(t, 3600);
-        data.agents.push(Agent { name: "headless".into(), state: "working".into(), doing: "nuit".into(), since: now - 60, consignes: vec![] });
-        data.agents.push(Agent { name: "old".into(), state: "working".into(), doing: "vieux".into(), since: now - 7200, consignes: vec![] });
-        // builder's pane works: listed, its stale `done` text hidden, its consigne kept;
-        // night-qa is only a pane: listed; idle's pane rests: not listed, whatever it wrote.
-        let panes = vec![("builder".to_string(), true), ("night-qa".to_string(), true), ("idle".to_string(), false)];
-        let html = list_html(&data, None, &panes, now, &clock);
-        assert!(html.contains("<span>builder</span></div><div><div class=\"k\"><b>1 consigne :</b> Un filtre de plus</div></div>"), "{html}");
-        assert!(html.contains("<span>night-qa</span>") && html.contains("<span>headless</span>") && html.contains("nuit"));
-        assert!(!html.contains("<span>idle</span>") && !html.contains("<span>old</span>") && !html.contains("vieux"), "{html}");
-        assert!(html.contains("Agents au travail pour toi <span class=\"k\">3</span>"));
-        // No pane works: builder's consigne alone lists nobody, it goes to the fold.
-        let rest = list_html(&data, None, &[("builder".to_string(), false)], now, &clock);
-        assert!(!rest.contains("<span>builder</span>") && rest.contains("1 consigne chez des sessions au repos") == rest.contains("Agents au travail"), "{rest}");
-        assert_eq!(count(&data, None, &panes, now), 2 + 3);
     }
 
     #[test]
@@ -938,14 +1095,14 @@ mod tests {
         withdrawn.button = "dismissed".into();
         withdrawn.title = "Carte retirée".into();
         data.clicks.push(withdrawn);
-        let live = list_html(&data, None, &[], now, &clock);
+        let live = active_html(&data, None, now, &clock);
         assert!(!live.contains("Alex"), "a done click leaves En cours: {live}");
         assert!(!live.contains("Carte retirée"), "Retiré never shows in En cours");
         assert!(live.contains("Tes clics <span class=\"k\">2</span>"), "{live}");
         let done = done_html(&data, None, now, &clock);
         assert!(done.contains("Alex") && done.contains("Carte retirée"), "{done}");
-        assert!(!done.contains("Agents au travail"));
-        assert_eq!((count(&data, None, &[], now), done_count(&data, None, now)), (2, 2));
+        
+        
     }
 
     #[test]
@@ -963,9 +1120,6 @@ mod tests {
         assert!(done.contains(r##"Read <a href="#" class="path" data-path="/tmp/plan.md">/tmp/plan.md</a> for <a href="https://linear.app/claap/issue/CLA-12">CLA-12</a>"##), "{done}");
         assert!(done.contains(r#"see <a href="https://x.io/a">https://x.io/a</a> and <a href="https://github.com/claap-app/claap/pull/12345">#12345</a>"#), "{done}");
         assert!(done.contains(r##"written to <a href="#" class="path" data-path="~/out/report.html">~/out/report.html</a>"##), "{done}");
-        let list = list_html(&data, None, &[("pm".to_string(), true)], now, &|_| String::new());
-        assert!(list.contains(r##"plan in <a href="#" class="path" data-path="/tmp/plan.md">"##), "{list}");
-        assert!(list.contains(r#"ticket <a href="https://linear.app/claap/issue/CLA-7">CLA-7</a> &lt;first&gt;"#), "still escaped: {list}");
     }
 
     #[test]
@@ -994,7 +1148,7 @@ mod tests {
         assert!(done.contains(r#"<span class="ok"><b>Preuve :</b> <a href="https://x.slack.com/archives/C1/p17">https://x.slack.com/archives/C1/p17</a></span>"#), "{done}");
         assert!(done.contains("<b>Résultat :</b> carte mise à jour") && !done.contains("Échec") && !done.contains("Sans preuve"), "{done}");
         // En cours: the failure in red, the close without proof in amber, both said.
-        let list = list_html(&data, None, &[], now, &|_| String::new());
+        let list = active_html(&data, None, now, &|_| String::new());
         assert!(list.contains(r#"<span class="crit"><b>Échec :</b> mailbox &lt;full&gt;</span>"#) && list.contains(r#"<span class="st crit"><i></i>Échec</span>"#), "{list}");
         assert!(list.contains(r#"<span class="warn"><b>Sans preuve :</b>"#) && list.contains(r#"<span class="st warn"><i></i>Sans preuve</span>"#), "{list}");
         assert!(list.contains(r#"<span class="verb">Go</span>"#), "an instruction that is a go: {list}");
@@ -1046,70 +1200,102 @@ mod tests {
         assert!(row.contains(r#"<span class="dim"><b>Sans objet :</b> Robin lui a répondu lui-même (<a href="https://x.slack.com/archives/D1/p18">"#), "{row}");
         assert!(row.contains(r#"<span class="st"><i></i>Sans objet</span>"#) && !row.contains("Fait") && !row.contains("Preuve"), "{row}");
         assert!(done.contains("<b>Preuve :</b> Slack DM <a href=") && done.contains("carte mise à jour") && done.contains("retrait transmis"));
-        let list = list_html(&data, None, &[], now, &|_| String::new());
+        let list = active_html(&data, None, now, &|_| String::new());
         assert!(list.contains("<b>Échec :</b> canal archivé") && list.contains("<b>Sans preuve :</b>") && !list.contains("Sans objet"), "{list}");
     }
 
+    /// The four tabs on the queue's tasks, shaped as `attn inflight --json`
+    /// prints them since 09/12 (runs, held_by, steps, run_over, scheduled).
+    const TABS: &str = r#"{"source":"tasks","clicks":[],"agents":[],"done_days":7,"tasks":[
+      {"id":"t-k-8e1a2e","state":"a_faire","scope":"pro","title":"Créer le ticket du toggle <Desktop>","owner":"claap-agent",
+       "created_at":"2026-12-09T20:56:35+01:00","updated_at":"2026-12-09T20:56:35+01:00","consigne_id":"k-8e1a2e","src":"m-bef276",
+       "en_cours":true,"held_by":[{"run":"a2e35863c33f16ddc","desc":"Ticket+mocks+dev: show desktop UI","by":"claap-agent","since":"2026-12-09T20:56:24+01:00"}],
+       "steps":[{"ts":"2026-12-09T21:02:00+01:00","kind":"ticket","ref":"CLA-10863","title":"Toggle"},
+                {"ts":"2026-12-09T21:09:00+01:00","kind":"pr","ref":"https://github.com/claap-app/claap/pull/14750"}],"step_count":2,
+       "runs":[{"run":"a2e35863c33f16ddc","live":true}]},
+      {"id":"t-k-1","state":"a_faire","scope":"pro","title":"Nobody on it","owner":"claap-agent","created_at":"2026-12-09T10:00:00+01:00",
+       "en_cours":false,"held_by":[],"steps":[],"step_count":0,"runs":[]},
+      {"id":"t-k-2","state":"a_faire","scope":"pro","title":"Agent ended","owner":"claap-agent","created_at":"2026-12-09T11:00:00+01:00",
+       "en_cours":false,"run_over":{"status":"completed","run":"r1"},"runs":[{"run":"r1","live":false,"status":"completed"}]},
+      {"id":"t-k-3","state":"attend_autre","scope":"pro","title":"Config de prod","owner":"claap-agent","waiting_on":"Thomas : la config","updated_at":"2026-12-09T12:00:00+01:00"},
+      {"id":"t-k-4","state":"attend_autre","scope":"pro","title":"Relance datée","owner":"claap-agent","waiting_on":"Julien : réponse","until":"2026-12-11T09:00:00+01:00"},
+      {"id":"t-a-5","state":"attend_robin","scope":"pro","title":"Card for Robin","owner":"claap-agent"},
+      {"id":"t-k-6","state":"fait","scope":"perso","title":"Done perso","owner":"perso-agent","proof":"CLA-1","updated_at":"2026-12-05T12:00:00+01:00"},
+      {"id":"t-k-7","state":"abandonne","scope":"pro","title":"Dropped","owner":"claap-agent","reason":"superseded","why":"plus besoin"},
+      {"id":"t-k-8","state":"a_faire","scope":"perso","title":"Perso to do","owner":"perso-agent"}],
+     "scheduled":[
+      {"kind":"routine","at":"2026-12-14T09:13:00+01:00","scope":"pro","title":"Relance Thomas","who":"relance-thomas","task_id":"t-k-1"},
+      {"kind":"snooze","at":"2026-12-10T09:00:00+01:00","scope":"pro","title":"Plus tard <x>","who":"claap-agent","card_id":"a-5"},
+      {"kind":"wait","at":"2026-12-11T09:00:00+01:00","scope":"pro","title":"Relance datée","who":"Julien : réponse","task_id":"t-k-4"},
+      {"kind":"routine","at":"2026-12-12T09:00:00+01:00","scope":"perso","title":"Perso routine","who":"r"}]}"#;
+
     #[test]
-    fn the_five_task_states_show_in_their_sections_with_their_word_and_count() {
-        let task = |id: &str, state: &str, extra: &str| {
-            format!(r#"{{"id":"{id}","state":"{state}","scope":"pro","title":"Task {id} <x>","owner":"pm","updated_at":"2026-11-11T06:00:00+01:00"{extra}}}"#)
-        };
-        let raw = format!(
-            r#"{{"source":"tasks","clicks":[],"agents":[],"task_counts":{{}},"tasks":[{},{},{},{},{},{},{},{{"id":"t-x","state":"later","title":"unknown state"}},{{"id":"t-y","state":"fait"}}]}}"#,
-            task("t-1", "a_faire", r#","next":"send the validated draft, see /tmp/plan.md","created_at":"2026-10-01T06:00:00+01:00""#),
-            task("t-2", "a_faire", r#","next":null"#),
-            task("t-3", "attend_robin", r#","waiting_on":"Robin : go or not on CLA-12","hidden":true"#),
-            task("t-4", "fait", r#","proof":"https://x.slack.com/archives/D1/p17""#),
-            task("t-5", "fait", ""),
-            task("t-6", "abandonne", r#","reason":"superseded","why":"Robin answered himself""#),
-            task("t-7", "abandonne", r#","reason":"Doublon de k-1","scope":"perso""#),
-        );
-        let data = parse(&raw).expect("inflight json");
-        let tasks = data.tasks.as_ref().expect("tasks");
-        assert_eq!(tasks.len(), 7, "an unknown state and a task without a title are skipped alone");
-        let now = crate::attention::epoch_of("2026-11-11T07:00:00+01:00").unwrap();
-        let html = list_html(&data, None, &[], now, &|_| String::new());
-        // Five sections in order, each with its word and its count, the empty one too.
-        let heads: Vec<&str> = ["À faire <span class=\"k\">2</span>", "Attend Robin <span class=\"k\">1</span>", "Attend un autre <span class=\"k\">0</span>", "Fait (24 h) <span class=\"k\">2</span>", "Abandonné (24 h) <span class=\"k\">2</span>"].to_vec();
-        let mut at = 0;
-        for h in &heads {
-            at += html[at..].find(h).unwrap_or_else(|| panic!("{h} missing or out of order: {html}"));
-        }
-        assert!(html.contains("<div class=\"fold\">Aucune</div>"), "{html}");
-        // The open ones unfolded, done and dropped folded but there.
-        assert!(html.contains("<details class=\"tks\" data-tk=\"fait\">") && html.contains("<details class=\"tks\" data-tk=\"abandonne\">"));
-        assert!(!html.contains("data-tk=\"a_faire\""), "open states are not folded");
-        // A row: title escaped, owner, the state in words, what the state says.
-        assert!(html.contains("Task t-1 &lt;x&gt;") && html.contains("<span class=\"w a_faire\">À faire</span>"), "{html}");
-        assert!(html.contains(r##"<b>Prochaine action :</b> send the validated draft, see <a href="#" class="path" data-path="/tmp/plan.md">"##), "{html}");
-        assert!(html.contains("<span class=\"w attend_robin\">Attend Robin</span><span>Robin : go or not on <a href=\"https://linear.app/claap/issue/CLA-12\">CLA-12</a></span><span class=\"dim\">carte rangée, attend sa preuve</span>"), "{html}");
-        assert!(html.contains(r#"<b>Preuve :</b> <a href="https://x.slack.com/archives/D1/p17">"#) && html.contains("<b>Preuve :</b> aucune"), "{html}");
-        assert!(html.contains("<b>Raison :</b> sans objet : Robin answered himself") && html.contains("<b>Raison :</b> Doublon de k-1"), "{html}");
-        // No age limit on what is to do: the queue decides, Kova filters nothing.
-        assert_eq!(count(&data, None, &[], now), 3, "the open tasks");
-        // One side only.
-        let pro = list_html(&data, Some(Scope::Pro), &[], now, &|_| String::new());
-        assert!(pro.contains("Abandonné (24 h) <span class=\"k\">1</span>") && !pro.contains("Doublon de k-1"), "{pro}");
-        // Who a launch wakes: the owners of what is to do or waits on another, and who says it works.
-        let mut busy = parse(r#"{"clicks":[],"agents":[{"name":"qa","state":"working"},{"name":"idle","state":"idle"}],"tasks":[
+    fn to_do_lists_the_agents_tasks_nobody_holds_and_flags_a_run_over_without_proof() {
+        let data = parse(TABS).expect("parses");
+        let now = at("2026-12-09T21:10:00+01:00");
+        let clock = |t: u64| crate::catchup::clock(t, 3600);
+        let t = &data.tasks.as_ref().unwrap()[0];
+        assert!(t.active && t.held_by[0].run == "a2e35863c33f16ddc" && t.steps.len() == 2 && t.step_count == 2);
+        let html = todo_html(&data, None, now, &clock);
+        assert!(html.contains("Nobody on it") && html.contains("Agent ended") && html.contains("Perso to do"), "{html}");
+        assert!(!html.contains("toggle") && !html.contains("Config de prod") && !html.contains("Card for Robin"), "{html}");
+        assert!(html.contains("<b>Travail fini sans preuve</b>"), "{html}");
+        assert!(html.find("Agent ended").unwrap() < html.find("Nobody on it").unwrap(), "the flagged one first");
+        assert_eq!((todo_count(&data, None), todo_count(&data, Some(Scope::Pro))), (3, 2));
+        assert!(!todo_html(&data, Some(Scope::Pro), now, &clock).contains("Perso to do"));
+    }
+
+    #[test]
+    fn active_shows_who_holds_it_its_steps_and_who_the_others_wait_on() {
+        let data = parse(TABS).unwrap();
+        let now = at("2026-12-09T21:10:00+01:00");
+        let clock = |t: u64| crate::catchup::clock(t, 3600);
+        let html = active_html(&data, None, now, &clock);
+        assert!(html.contains("Créer le ticket du toggle &lt;Desktop&gt;"), "escaped: {html}");
+        assert!(html.contains("<span class=\"tag\"><i></i>claap-agent \u{203a} Ticket+mocks+dev: show desktop UI</span><span class=\"w en_cours\">En cours</span>"), "{html}");
+        assert!(html.contains("2 \u{e9}tapes") && html.contains("<b>Ticket</b> <a href=\"https://linear.app/claap/issue/CLA-10863\">CLA-10863</a>"), "{html}");
+        assert!(html.contains("<b>PR</b> <a href=\"https://github.com/claap-app/claap/pull/14750\">"), "{html}");
+        assert!(html.find("<b>PR</b>").unwrap() < html.find("<b>Ticket</b>").unwrap(), "latest step first");
+        assert!(html.contains("data-tk=\"row:t-k-8e1a2e\"") && html.contains("k-8e1a2e</div>"), "opens in place, keeps open: {html}");
+        assert!(html.contains("<span class=\"w attend_autre\">Attend Thomas</span>"), "{html}");
+        assert!(!html.contains("Relance datée"), "a dated wait is in Scheduled");
+        assert!(!html.contains("Nobody on it") && !html.contains("Done perso"));
+    }
+
+    #[test]
+    fn scheduled_is_by_date_with_its_kind_in_words_and_done_has_proof_or_reason() {
+        let data = parse(TABS).unwrap();
+        let now = at("2026-12-09T21:10:00+01:00");
+        let clock = |t: u64| crate::catchup::clock(t, 3600);
+        let html = scheduled_html(&data, Some(Scope::Pro), now, &clock);
+        let (a, b, c) = (html.find("Plus tard &lt;x&gt;").unwrap(), html.find("Relance datée").unwrap(), html.find("Relance Thomas").unwrap());
+        assert!(a < b && b < c, "by date: {html}");
+        assert!(html.contains("<span class=\"w\">Routine</span>") && html.contains("pour : Nobody on it") && !html.contains("Perso routine"), "{html}");
+        assert!(scheduled_html(&InFlight::default(), None, now, &clock).contains("Rien de pr\u{e9}vu"));
+        let done = done_html(&data, None, now, &clock);
+        assert!(done.contains("<b>Preuve :</b> <a href=\"https://linear.app/claap/issue/CLA-1\">CLA-1</a>") && done.contains("<b>Raison :</b> sans objet : plus besoin"), "{done}");
+        assert!(done.contains("<span class=\"w fait\">Fait</span>") && !done.contains("Nobody on it"));
+    }
+
+    #[test]
+    fn an_older_queue_without_the_new_fields_still_reads() {
+        let data = parse(r#"{"clicks":[],"agents":[],"tasks":[{"id":"t","state":"a_faire","title":"x","owner":"pm"},{"id":"t-x","state":"later","title":"y"}]}"#).unwrap();
+        let t = &data.tasks.as_ref().unwrap();
+        assert_eq!(t.len(), 1, "an unknown state is skipped alone");
+        assert!(!t[0].active && t[0].held_by.is_empty() && data.scheduled.is_empty());
+        assert_eq!(todo_count(&data, None), 1);
+        assert!(active_html(&data, None, 0, &|_| String::new()).contains("Rien en cours"));
+        let mut owners: Vec<String> = open_owners_of(&parse(r#"{"clicks":[],"agents":[{"name":"qa","state":"working"}],"tasks":[
             {"id":"t","state":"a_faire","title":"x","owner":"pm"},{"id":"u","state":"attend_autre","title":"x","owner":"dev"},
-            {"id":"v","state":"attend_robin","title":"x","owner":"waits"},{"id":"w","state":"fait","title":"x","owner":"done"}]}"#).unwrap();
-        let mut owners: Vec<String> = open_owners_of(&busy).into_iter().collect();
+            {"id":"w","state":"fait","title":"x","owner":"done"}]}"#).unwrap()).into_iter().collect();
         owners.sort();
         assert_eq!(owners, ["dev", "pm", "qa"]);
-        busy.tasks = None;
-        assert_eq!(open_owners_of(&busy).len(), 1);
-        // Without `tasks` (an older queue, or its legacy reading): as before.
-        let legacy = parse(r#"{"clicks":[],"agents":[]}"#).unwrap();
-        assert!(legacy.tasks.is_none());
-        assert!(list_html(&legacy, None, &[], now, &|_| String::new()).contains("Rien en cours pour toi"));
     }
 
     #[test]
     fn nothing_in_flight_says_so() {
         let empty = InFlight::default();
-        assert!(list_html(&empty, None, &[], 0, &|_| String::new()).contains("Rien en cours pour toi"));
+        assert!(active_html(&empty, None, 0, &|_| String::new()).contains("Rien en cours"));
     }
     #[test]
     fn a_click_shows_the_journal_s_word_on_its_delivery() {
@@ -1122,7 +1308,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(data.clicks.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["non remis", "sans réponse", ""]);
-        let html = list_html(&data, None, &[], now, &|_| "15:00".to_string());
+        let html = active_html(&data, None, now, &|_| "15:00".to_string());
         assert!(html.contains("<span class=\"warn\"><b>non remis</b></span>") && html.contains("<b>sans réponse</b>"), "{html}");
         assert_eq!(html.matches("Pas encore remis : il le sera").count(), 1, "the journal's word replaces Kova's own, which the click without a label keeps: {html}");
         assert!(html.contains(">Demande</span>") && html.contains(">Go</span>"), "{html}");

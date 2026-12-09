@@ -479,18 +479,20 @@ impl KovaView {
             Filter::All => None,
             Filter::Only(s) => Some(s),
         };
-        let inflight_n = flight.as_deref().map(|d| crate::inflight::count(d, scope, &working, now / 1000)).unwrap_or(0);
-        let done_n = flight.as_deref().map(|d| crate::inflight::done_count(d, scope, now / 1000)).unwrap_or(0);
+        let _ = working;
+        let todo_tasks_n = flight.as_deref().map(|d| crate::inflight::todo_count(d, scope)).unwrap_or(0);
+        let clock = &crate::catchup::local_clock;
         let inflight = match (&flight, show) {
-            (Some(d), Show::InFlight) => crate::inflight::list_html(d, scope, &working, now / 1000, &crate::catchup::local_clock),
-            (Some(d), Show::Done) => crate::inflight::done_html(d, scope, now / 1000, &crate::catchup::local_clock),
+            (Some(d), Show::ToDo) => crate::inflight::todo_html(d, scope, now / 1000, clock),
+            (Some(d), Show::Active) => crate::inflight::active_html(d, scope, now / 1000, clock),
+            (Some(d), Show::Scheduled) => crate::inflight::scheduled_html(d, scope, now / 1000, clock),
+            (Some(d), Show::Done) => crate::inflight::done_html(d, scope, now / 1000, clock),
             _ => String::new(),
         };
         let view = View {
             show,
             inflight,
-            inflight_n,
-            done_n,
+            todo_tasks_n,
             journal: self.ivars().config.get().and_then(|c| c.attention.journal_today()),
             label: slot.label.borrow().clone(),
             items: &items,
@@ -675,7 +677,7 @@ impl KovaView {
             }
             "show" => {
                 if let Some(show) = Show::parse(&s("show")) {
-                    if show != Show::Mine && slot.show.get() != show {
+                    if slot.show.get() != show {
                         crate::inflight::refresh();
                     }
                     slot.show.set(show);

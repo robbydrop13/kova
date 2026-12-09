@@ -26,7 +26,7 @@ kova render: write Kova's pages as HTML files, without a window
         [--journal <file.md>] [--ask <question.json>]...
       <json> files hold what the `[attention]` commands print: `attn list --open --json`,
       `attn inflight --json`, `attn catchup --json`; panes: [[\"session\", working], ...].
-      Writes default.html, menu.html, chips.html, en-cours.html, fait.html, and
+      Writes default.html, menu.html, chips.html, active.html, scheduled.html, done.html, and
       card.html (the card opened) with --open.
 
   kova render chat --transcript <jsonl> --out <file.html>
@@ -168,7 +168,7 @@ fn render_cockpit(a: &Args) -> Result<i32, String> {
         Some(f) => crate::inflight::parse(&read(f)?).ok_or("--inflight: not what `attn inflight --json` prints")?,
         None => crate::inflight::InFlight::default(),
     };
-    let panes: Vec<crate::inflight::Pane> = match a.get("--panes") {
+    let _panes: Vec<crate::inflight::Pane> = match a.get("--panes") {
         Some(f) => serde_json::from_str(&read(f)?).map_err(|e| format!("--panes: {e}"))?,
         None => Vec::new(),
     };
@@ -281,10 +281,12 @@ fn render_cockpit(a: &Args) -> Result<i32, String> {
             Filter::All => None,
             Filter::Only(s) => Some(s),
         };
+        let clock = &crate::catchup::local_clock;
         let inflight = match show {
-            Show::InFlight => crate::inflight::list_html(&data, scope, &panes, now, &crate::catchup::local_clock),
-            Show::Done => crate::inflight::done_html(&data, scope, now, &crate::catchup::local_clock),
-            Show::Mine => String::new(),
+            Show::ToDo => crate::inflight::todo_html(&data, scope, now, clock),
+            Show::Active => crate::inflight::active_html(&data, scope, now, clock),
+            Show::Scheduled => crate::inflight::scheduled_html(&data, scope, now, clock),
+            Show::Done => crate::inflight::done_html(&data, scope, now, clock),
         };
         let view = View {
             items,
@@ -301,8 +303,7 @@ fn render_cockpit(a: &Args) -> Result<i32, String> {
             theme: String::new(),
             show,
             inflight,
-            inflight_n: crate::inflight::count(&data, scope, &panes, now),
-            done_n: crate::inflight::done_count(&data, scope, now),
+            todo_tasks_n: crate::inflight::todo_count(&data, scope),
             journal: a.get("--journal").map(str::to_string),
             label: None,
         };
@@ -312,11 +313,12 @@ fn render_cockpit(a: &Args) -> Result<i32, String> {
             .replace("</body>", &format!("<script nonce=\"render\">{}{script}</script></body>", cockpit::update_script(&update)));
         write(&dir.join(name), &html)
     };
-    page("default.html", &items, Filter::All, Show::Mine, "")?;
-    page("menu.html", &items, Filter::All, Show::Mine, ";document.querySelector('[data-fopen]').click()")?;
-    page("chips.html", &items, Filter::Only(Scope::Pro), Show::InFlight, "")?;
-    page("en-cours.html", &items, Filter::All, Show::InFlight, "")?;
-    page("fait.html", &items, Filter::All, Show::Done, "")?;
+    page("default.html", &items, Filter::All, Show::ToDo, "")?;
+    page("menu.html", &items, Filter::All, Show::ToDo, ";document.querySelector('[data-fopen]').click()")?;
+    page("chips.html", &items, Filter::Only(Scope::Pro), Show::Active, "")?;
+    page("active.html", &items, Filter::All, Show::Active, "")?;
+    page("scheduled.html", &items, Filter::All, Show::Scheduled, "")?;
+    page("done.html", &items, Filter::All, Show::Done, "")?;
     let opened = a.all("--open");
     if opened.len() > 1 {
         let mut all: Vec<cockpit::Item> = Vec::new();
@@ -327,7 +329,7 @@ fn render_cockpit(a: &Args) -> Result<i32, String> {
                 all.push(item);
             }
         }
-        page("cards.html", &all, Filter::All, Show::Mine, "")?;
+        page("cards.html", &all, Filter::All, Show::ToDo, "")?;
     }
     if let Some(id) = a.get("--open") {
         let entry = entries.iter().find(|e| e.id == id).ok_or_else(|| format!("--open: no card {id} in the list"))?;
@@ -335,7 +337,7 @@ fn render_cockpit(a: &Args) -> Result<i32, String> {
         if let Some(item) = one.first_mut() {
             item.detail = Some(cockpit::entry_detail(entry, false));
         }
-        page("card.html", &one, Filter::All, Show::Mine, "")?;
+        page("card.html", &one, Filter::All, Show::ToDo, "")?;
     }
     Ok(0)
 }
@@ -496,7 +498,7 @@ mod tests {
         let out = d.join("pages");
         let code = run(&argv(&["cockpit", "--list", &list.to_string_lossy(), "--out", &out.to_string_lossy(), "--open", "a-1", "--no-config"]));
         assert_eq!(code, 0);
-        for page in ["default.html", "menu.html", "chips.html", "en-cours.html", "fait.html", "card.html"] {
+        for page in ["default.html", "menu.html", "chips.html", "active.html", "scheduled.html", "done.html", "card.html"] {
             assert!(out.join(page).is_file(), "{page}");
         }
         assert!(std::fs::read_to_string(out.join("default.html")).unwrap().contains("Pick a plan"));
