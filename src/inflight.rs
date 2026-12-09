@@ -691,14 +691,14 @@ fn dropped_words(t: &Task) -> String {
     }
 }
 
-/// Who it waits on: `Thomas : la config` is `Thomas`.
+/// Who it waits on: `Sam : la config` is `Thomas`.
 fn waits_on_who(t: &Task) -> String {
     let w = t.waiting_on.split(" : ").next().unwrap_or("").trim();
     if w.is_empty() { "un autre".to_string() } else { one_line(w, 40) }
 }
 
 /// The state in words (never a color alone): `En cours`, `À faire`,
-/// `Attend Thomas`, `Fait`, `Abandonné`.
+/// `Attend Sam`, `Fait`, `Abandonné`.
 fn state_word(t: &Task) -> (String, &'static str) {
     if t.active {
         return ("En cours".to_string(), "en_cours");
@@ -1217,16 +1217,16 @@ mod tests {
        "en_cours":false,"held_by":[],"steps":[],"step_count":0,"runs":[]},
       {"id":"t-k-2","state":"a_faire","scope":"pro","title":"Agent ended","owner":"claap-agent","created_at":"2026-12-09T11:00:00+01:00",
        "en_cours":false,"run_over":{"status":"completed","run":"r1"},"runs":[{"run":"r1","live":false,"status":"completed"}]},
-      {"id":"t-k-3","state":"attend_autre","scope":"pro","title":"Config de prod","owner":"claap-agent","waiting_on":"Thomas : la config","updated_at":"2026-12-09T12:00:00+01:00"},
-      {"id":"t-k-4","state":"attend_autre","scope":"pro","title":"Relance datée","owner":"claap-agent","waiting_on":"Julien : réponse","until":"2026-12-11T09:00:00+01:00"},
+      {"id":"t-k-3","state":"attend_autre","scope":"pro","title":"Config de prod","owner":"claap-agent","waiting_on":"Sam : la config","updated_at":"2026-12-09T12:00:00+01:00"},
+      {"id":"t-k-4","state":"attend_autre","scope":"pro","title":"Relance datée","owner":"claap-agent","waiting_on":"Alex : réponse","until":"2026-12-11T09:00:00+01:00"},
       {"id":"t-a-5","state":"attend_robin","scope":"pro","title":"Card for Robin","owner":"claap-agent"},
       {"id":"t-k-6","state":"fait","scope":"perso","title":"Done perso","owner":"perso-agent","proof":"CLA-1","updated_at":"2026-12-05T12:00:00+01:00"},
       {"id":"t-k-7","state":"abandonne","scope":"pro","title":"Dropped","owner":"claap-agent","reason":"superseded","why":"plus besoin"},
       {"id":"t-k-8","state":"a_faire","scope":"perso","title":"Perso to do","owner":"perso-agent"}],
      "scheduled":[
-      {"kind":"routine","at":"2026-12-14T09:13:00+01:00","scope":"pro","title":"Relance Thomas","who":"relance-thomas","task_id":"t-k-1"},
+      {"kind":"routine","at":"2026-12-14T09:13:00+01:00","scope":"pro","title":"Relance Sam","who":"relance-sam","task_id":"t-k-1"},
       {"kind":"snooze","at":"2026-12-10T09:00:00+01:00","scope":"pro","title":"Plus tard <x>","who":"claap-agent","card_id":"a-5"},
-      {"kind":"wait","at":"2026-12-11T09:00:00+01:00","scope":"pro","title":"Relance datée","who":"Julien : réponse","task_id":"t-k-4"},
+      {"kind":"wait","at":"2026-12-11T09:00:00+01:00","scope":"pro","title":"Relance datée","who":"Alex : réponse","task_id":"t-k-4"},
       {"kind":"routine","at":"2026-12-12T09:00:00+01:00","scope":"perso","title":"Perso routine","who":"r"}]}"#;
 
     #[test]
@@ -1257,7 +1257,7 @@ mod tests {
         assert!(html.contains("<b>PR</b> <a href=\"https://github.com/claap-app/claap/pull/14750\">"), "{html}");
         assert!(html.find("<b>PR</b>").unwrap() < html.find("<b>Ticket</b>").unwrap(), "latest step first");
         assert!(html.contains("data-tk=\"row:t-k-8e1a2e\"") && html.contains("k-8e1a2e</div>"), "opens in place, keeps open: {html}");
-        assert!(html.contains("<span class=\"w attend_autre\">Attend Thomas</span>"), "{html}");
+        assert!(html.contains("<span class=\"w attend_autre\">Attend Sam</span>"), "{html}");
         assert!(!html.contains("Relance datée"), "a dated wait is in Scheduled");
         assert!(!html.contains("Nobody on it") && !html.contains("Done perso"));
     }
@@ -1268,7 +1268,7 @@ mod tests {
         let now = at("2026-12-09T21:10:00+01:00");
         let clock = |t: u64| crate::catchup::clock(t, 3600);
         let html = scheduled_html(&data, Some(Scope::Pro), now, &clock);
-        let (a, b, c) = (html.find("Plus tard &lt;x&gt;").unwrap(), html.find("Relance datée").unwrap(), html.find("Relance Thomas").unwrap());
+        let (a, b, c) = (html.find("Plus tard &lt;x&gt;").unwrap(), html.find("Relance datée").unwrap(), html.find("Relance Sam").unwrap());
         assert!(a < b && b < c, "by date: {html}");
         assert!(html.contains("<span class=\"w\">Routine</span>") && html.contains("pour : Nobody on it") && !html.contains("Perso routine"), "{html}");
         assert!(scheduled_html(&InFlight::default(), None, now, &clock).contains("Rien de pr\u{e9}vu"));
