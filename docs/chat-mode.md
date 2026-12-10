@@ -34,7 +34,10 @@ help, a rename); hidden, its state is dropped and the page comes back
 fresh. Its data store is non-persistent.
 
 The box takes the keyboard when the chat shows; the chief's pane is never
-focused for it. With the box
+focused for it. A keyboard that falls on the terminal under the Cockpit goes back to the
+chat, never to a field of the page: only a click gives a task's input the
+keyboard (`cockpit::keyboard`). Without the chat, the page takes it with no
+field focused. With the box
 focused, Cmd+A/C/V/X/Z edit its text; every other Kova shortcut stays
 Kova's.
 

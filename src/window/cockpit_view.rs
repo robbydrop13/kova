@@ -378,15 +378,6 @@ impl KovaView {
         if web.isHidden() {
             web.setHidden(false);
         }
-        // The panes are covered: the keyboard never stays on the terminal
-        // under the page (the chief's chat keeps it when it has it).
-        let on_terminal = window
-            .firstResponder()
-            .is_some_and(|r| std::ptr::eq(Retained::as_ptr(&r).cast::<()>(), (self as *const Self).cast::<()>()));
-        if slot.focus.take() || on_terminal {
-            window.makeFirstResponder(Some(&web));
-        }
-
         let messages = slot.delegate.get().map(|d| d.ivars().take()).unwrap_or_default();
         let mut force = false;
         for raw in messages {
@@ -400,6 +391,20 @@ impl KovaView {
         let chief = slot.chief.get();
         let chief_pane = if slot.chat_hidden.get() { None } else { self.chief_pane(cockpit::chief_session(chief)) };
         slot.chat_target.set(chief_pane.map(|id| (id, cockpit::chat_frame(frame, CHAT_TOP_H))));
+
+        // The panes are covered: the keyboard never stays on the terminal
+        // under the page. The chief's chat, when it shows, takes it back in
+        // `tick_chat` (next in the frame), never a task's field (`keyboard`).
+        let on_terminal = window
+            .firstResponder()
+            .is_some_and(|r| std::ptr::eq(Retained::as_ptr(&r).cast::<()>(), (self as *const Self).cast::<()>()));
+        let chat_shows = slot.chat_target.get().is_some();
+        if let cockpit::Keyboard::Take { blur } = cockpit::keyboard(slot.focus.take(), on_terminal, chat_shows) {
+            window.makeFirstResponder(Some(&web));
+            if blur {
+                unsafe { web.evaluateJavaScript_completionHandler(&NSString::from_str(cockpit::BLUR_SCRIPT), None) };
+            }
+        }
 
         let due = slot.page.borrow().last_poll.is_none_or(|t| t.elapsed().as_millis() >= POLL_MS);
         if !(due || force) {

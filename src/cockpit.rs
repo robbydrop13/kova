@@ -1861,6 +1861,35 @@ impl Update {
     }
 }
 
+/// Who gets the keyboard this frame, from the Cockpit's side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keyboard {
+    /// Nothing changes: the chat, a field of the page or the side panel keeps it.
+    Leave,
+    /// The page takes it. `blur` drops the page's own focused field, so a
+    /// task's input that had it before never gets the caret back unclicked.
+    Take { blur: bool },
+}
+
+/// The keyboard when the Cockpit shows. `asked`: the user opened the page or
+/// hid its chat. `on_terminal`: the keyboard fell on the terminal under the
+/// page. `chat_shows`: the chief's chat is on the column, and its own tick
+/// (right after this one) takes a keyboard left on the terminal. Only the
+/// user's click gives a task's field the keyboard (Robin, 10/12: the focus
+/// went from the chat to a task's input on its own).
+pub fn keyboard(asked: bool, on_terminal: bool, chat_shows: bool) -> Keyboard {
+    if asked {
+        Keyboard::Take { blur: false }
+    } else if on_terminal && !chat_shows {
+        Keyboard::Take { blur: true }
+    } else {
+        Keyboard::Leave
+    }
+}
+
+/// Drops the page's focused field: the page holds the keyboard, no input does.
+pub const BLUR_SCRIPT: &str = "(function(){const a=document.activeElement;if(a&&a!==document.body&&a.blur)a.blur();})()";
+
 /// The three parts of a render, compared with what the page holds.
 pub fn parts(view: &View) -> (String, String, String) {
     (head_html(view), list_html(view) + &journal_html(view), view.chat.as_ref().map(chat_html).unwrap_or_default())
@@ -2650,6 +2679,21 @@ post({ type: 'ready' });
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_keyboard_on_the_terminal_goes_to_the_chat_not_to_a_task() {
+        // The chat shows: the Cockpit leaves the keyboard for it.
+        assert_eq!(keyboard(false, true, true), Keyboard::Leave);
+        // The chat or a field of the page has it: nothing moves.
+        assert_eq!(keyboard(false, false, true), Keyboard::Leave);
+        assert_eq!(keyboard(false, false, false), Keyboard::Leave);
+        // No chat: the page takes it, with no task's field focused.
+        assert_eq!(keyboard(false, true, false), Keyboard::Take { blur: true });
+        // The user opened the page or hid the chat.
+        assert_eq!(keyboard(true, false, true), Keyboard::Take { blur: false });
+        assert_eq!(keyboard(true, true, false), Keyboard::Take { blur: false });
+        assert!(BLUR_SCRIPT.contains("a.blur()"));
+    }
     use super::*;
 
     fn entry(id: &str, level: Level, prio: Option<u8>, since: u64) -> Entry {
