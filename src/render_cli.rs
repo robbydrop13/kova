@@ -283,7 +283,7 @@ fn render_cockpit(a: &Args) -> Result<i32, String> {
         };
         let clock = &crate::catchup::local_clock;
         let inflight = match show {
-            Show::ToDo => crate::inflight::todo_html(&data, scope, now, clock),
+            Show::ToDo => String::new(),
             Show::Active => crate::inflight::active_html(&data, scope, now, clock),
             Show::Scheduled => crate::inflight::scheduled_html(&data, scope, now, clock),
             Show::Done => crate::inflight::done_html(&data, scope, now, clock),
@@ -303,7 +303,7 @@ fn render_cockpit(a: &Args) -> Result<i32, String> {
             theme: String::new(),
             show,
             inflight,
-            todo_tasks_n: crate::inflight::todo_count(&data, scope),
+            todo_tasks_n: 0,
             journal: a.get("--journal").map(str::to_string),
             label: None,
         };

@@ -541,22 +541,10 @@ fn tasks_of<'a>(data: &'a InFlight, scope: Option<Scope>) -> impl Iterator<Item 
     data.tasks.iter().flatten().filter(move |t| scope.is_none_or(|s| t.scope == s))
 }
 
-/// `To do`, the agents' part: to do and nobody on it (no live run, no
-/// working dedicated session), the cards the user must act on aside.
-fn to_do(t: &Task) -> bool {
-    t.state == TaskState::ToDo && !t.active
-}
-
 /// `Active`: held now, or waiting on someone else with no date (a wait
 /// with a date is in `Scheduled`).
 fn active(t: &Task) -> bool {
     t.active || (t.state == TaskState::WaitsOther && t.until == 0)
-}
-
-/// How many tasks the agents have to start: added to the cards on the
-/// `To do` badge.
-pub fn todo_count(data: &InFlight, scope: Option<Scope>) -> usize {
-    tasks_of(data, scope).filter(|t| to_do(t)).count()
 }
 
 /// What the page calls a button.
@@ -816,14 +804,6 @@ fn section(head: &str, dot: &str, rows: &[&Task], now: u64, clock: &dyn Fn(u64) 
     }
     let body: String = rows.iter().map(|t| task_row(t, now, clock)).collect();
     format!("<div class=\"sec-h\"><span class=\"d {dot}\"></span>{head} <span class=\"k\">{}</span></div><div class=\"box\">{body}</div>", rows.len())
-}
-
-/// `To do`, after the user's cards: what the agents have to start, oldest
-/// first, a run that ended with nothing proven flagged. Empty when none.
-pub fn todo_html(data: &InFlight, scope: Option<Scope>, now: u64, clock: &dyn Fn(u64) -> String) -> String {
-    let mut rows: Vec<&Task> = tasks_of(data, scope).filter(|t| to_do(t)).collect();
-    rows.sort_by_key(|t| (t.run_over.is_empty(), t.created));
-    section("Pour les agents, personne dessus", "info", &rows, now, clock)
 }
 
 /// `Active`: the tasks an agent works on now (latest step first), those
@@ -1228,22 +1208,6 @@ mod tests {
       {"kind":"snooze","at":"2026-12-10T09:00:00+01:00","scope":"pro","title":"Plus tard <x>","who":"claap-agent","card_id":"a-5"},
       {"kind":"wait","at":"2026-12-11T09:00:00+01:00","scope":"pro","title":"Relance datée","who":"Alex : réponse","task_id":"t-k-4"},
       {"kind":"routine","at":"2026-12-12T09:00:00+01:00","scope":"perso","title":"Perso routine","who":"r"}]}"#;
-
-    #[test]
-    fn to_do_lists_the_agents_tasks_nobody_holds_and_flags_a_run_over_without_proof() {
-        let data = parse(TABS).expect("parses");
-        let now = at("2026-12-09T21:10:00+01:00");
-        let clock = |t: u64| crate::catchup::clock(t, 3600);
-        let t = &data.tasks.as_ref().unwrap()[0];
-        assert!(t.active && t.held_by[0].run == "a2e35863c33f16ddc" && t.steps.len() == 2 && t.step_count == 2);
-        let html = todo_html(&data, None, now, &clock);
-        assert!(html.contains("Nobody on it") && html.contains("Agent ended") && html.contains("Perso to do"), "{html}");
-        assert!(!html.contains("toggle") && !html.contains("Config de prod") && !html.contains("Card for Robin"), "{html}");
-        assert!(html.contains("<b>Travail fini sans preuve</b>"), "{html}");
-        assert!(html.find("Agent ended").unwrap() < html.find("Nobody on it").unwrap(), "the flagged one first");
-        assert_eq!((todo_count(&data, None), todo_count(&data, Some(Scope::Pro))), (3, 2));
-        assert!(!todo_html(&data, Some(Scope::Pro), now, &clock).contains("Perso to do"));
-    }
 
     #[test]
     fn active_shows_who_holds_it_its_steps_and_who_the_others_wait_on() {

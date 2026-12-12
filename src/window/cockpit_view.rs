@@ -485,10 +485,9 @@ impl KovaView {
             Filter::Only(s) => Some(s),
         };
         let _ = working;
-        let todo_tasks_n = flight.as_deref().map(|d| crate::inflight::todo_count(d, scope)).unwrap_or(0);
+        let todo_tasks_n = 0;
         let clock = &crate::catchup::local_clock;
         let inflight = match (&flight, show) {
-            (Some(d), Show::ToDo) => crate::inflight::todo_html(d, scope, now / 1000, clock),
             (Some(d), Show::Active) => crate::inflight::active_html(d, scope, now / 1000, clock),
             (Some(d), Show::Scheduled) => crate::inflight::scheduled_html(d, scope, now / 1000, clock),
             (Some(d), Show::Done) => crate::inflight::done_html(d, scope, now / 1000, clock),
